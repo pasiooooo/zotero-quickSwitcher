@@ -145,3 +145,33 @@ test("citation style and application rules validate before saving and travel wit
   const actions = structuredClone(DEFAULTS.actions); actions.items.alt = "citation";
   assert.equal(validatePreference("actions", actions).items.alt, "citation");
 });
+
+test("the optional citation font is validated, normalized and exported as a portable setting", () => {
+  const values = storage(), prefs = new Prefs();
+  try {
+    assert.equal(prefs.get("citationFont"), "");
+    prefs.set("citationFont", " Times New Roman ");
+    assert.equal(values.get("quickswitcher.citationFont"), "Times New Roman");
+    assert.equal(prefs.exportConfig().settings.citationFont, "Times New Roman");
+    assert.deepEqual(CONFIG_GROUPS.citationFont, ["citationFont"]);
+    for (const font of [null, "a\0b", "a\nb", "A".repeat(161)]) assert.throws(() => prefs.set("citationFont", font), /引用字体无效/u);
+    prefs.set("citationFont", " "); assert.equal(prefs.get("citationFont"), "");
+    prefs.set("citationFont", "Arial"); prefs.reset(); assert.equal(prefs.get("citationFont"), "");
+  } finally { delete globalThis.Zotero; }
+});
+
+test("structured search history stays local and tracks offset shifts when a prefix changes", () => {
+  const values = storage(), prefs = new Prefs();
+  try {
+    prefs.set("authorPrefix", "~");
+    const text = String.raw`\~literal /(Core) `, start = text.indexOf("/");
+    const bindings = [["directory:Core", { kind: "collection", key: "PROJECT1", libraryID: 1 }]];
+    prefs.set("queryHistory", [{ text, bindings, scopes: [{ type: "directory", marker: start, open: start + 1, close: start + 6 }] }]);
+    prefs.set("authorPrefix", "@");
+    const [recalled] = new Prefs().get("queryHistory");
+    assert.equal(recalled.text, "~literal /(Core) "); assert.deepEqual(recalled.bindings, bindings);
+    assert.deepEqual(recalled.scopes, [{ type: "directory", marker: start - 1, open: start, close: start + 5 }]);
+    assert.ok(values.has("quickswitcher.queryHistory"));
+    assert.equal(Object.hasOwn(prefs.exportConfig().settings, "queryHistory"), false); assert.equal(Object.hasOwn(CONFIG_GROUPS, "queryHistory"), false);
+  } finally { delete globalThis.Zotero; }
+});

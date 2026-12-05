@@ -36,6 +36,13 @@ export function referenceClipboardBytes(text, html) {
   return { textBytes: unicode.buffer, htmlBytes: rich.buffer };
 }
 
+function withReferenceFont(html, fontFamily, asCitations) {
+  // Quote the CSS family first, then escape the HTML attribute containing it.
+  const family = fontFamily.replace(/['\\]/gu, "\\$&").replace(/[&"<>]/gu, char => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[char]);
+  const tag = asCitations ? "span" : "div";
+  return `<${tag} style="font-family: '${family}';">${html}</${tag}>`;
+}
+
 function transferable() {
   const value = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
   value.init(null); return value;
@@ -183,23 +190,25 @@ export class ClipboardService {
     if (!count) return { count: 0, failed };
     if (kind === "pdf") await copyFiles([...files.values()], win);
     else {
+      const asCitations = kind === "citation";
       const format = await this.formatForApp(app, styleID);
       if (!current()) return cancelled();
-      const owner = win?.Zotero_File_Interface ? win : Zotero.getMainWindow?.();
-      if (!Zotero.isWin && owner?.Zotero_File_Interface) owner.Zotero_File_Interface.copyItemsToClipboard([...items.values()], format.styleID, format.locale, false, kind === "citation");
-      else await this.copyReferences([...items.values()], format, kind === "citation", win || owner);
+      const fontFamily = this.prefs.get("citationFont"), owner = win?.Zotero_File_Interface ? win : Zotero.getMainWindow?.();
+      if (!fontFamily && !Zotero.isWin && owner?.Zotero_File_Interface) owner.Zotero_File_Interface.copyItemsToClipboard([...items.values()], format.styleID, format.locale, false, asCitations);
+      else await this.copyReferences([...items.values()], { ...format, fontFamily }, asCitations, win || owner);
     }
     return { count, failed };
   }
 
   // Use native citeproc output; Windows writes directly because Gecko hides OleSetClipboard failures.
-  async copyReferences(items, { styleID, locale }, asCitations, win) {
+  async copyReferences(items, { styleID, locale, fontFamily }, asCitations, win) {
     const engine = Zotero.Styles.get(styleID).getCiteProc(locale, "html", { cache: true }), content = {};
     try {
       const citation = { citationItems: items.map(item => ({ id: item.id })), properties: {} };
       if (asCitations) engine.updateItems(items.map(item => item.id));
       for (const format of ["html", "text"]) content[format] = asCitations ? engine.previewCitationCluster(citation, [], [], format) : Zotero.Cite.makeFormattedBibliographyOrCitationList(engine, items, format);
     } finally { engine.free(); }
+    if (fontFamily) content.html = withReferenceFont(content.html, fontFamily, asCitations);
     if (Zotero.isWin) return copyNative({ kind: "references", ...referenceClipboardBytes(content.text, content.html) }, win);
     const value = transferable(); setString(value, "text/html", content.html); setString(value, "text/plain", content.text);
     Services.clipboard.setData(value, null, Ci.nsIClipboard.kGlobalClipboard);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { t } from "./i18n.mjs";
-import { mergeLayoutRecords, UUID, validateLayoutRecord } from "./core.mjs";
+import { mergeLayoutRecords, UUID, validateLayoutRecord, wouldCycleSearch } from "./core.mjs";
 import { mergeSavedQueryRecords } from "./saved-queries.mjs";
 
 export const MAX_LAYOUT_BYTES = 2 * 1024 * 1024;
@@ -65,6 +65,12 @@ export class LayoutStore {
       const changes = placements.map(([searchKey, placement]) => ({ libraryKey, searchKey, placement, version: { clock, deviceID: this.deviceID } }));
       if (!changes.every(validateLayoutRecord)) throw new Error(t("搜索位置或逻辑版本无效"));
       const records = { ...this.records, ...Object.fromEntries(changes.map(record => [`${libraryKey}:${record.searchKey}`, structuredClone(record)])) };
+      const parentOf = key => records[`${libraryKey}:${key}`]?.placement?.parentSearchKey;
+      // Check the whole batch inside the transaction, including edits from other windows.
+      if (changes.some(({ searchKey }) => {
+        const parent = parentOf(searchKey);
+        return parent && parent !== this.get(libraryKey, searchKey)?.parentSearchKey && wouldCycleSearch(searchKey, parent, parentOf);
+      })) throw new Error(t("保存搜索不能放在自身或其下级搜索下"));
       await this.io.write(JSON.stringify({ ...this.snapshot(), records, clock, dirty: true }));
       this.records = records; this.clock = clock; this.dirty = true; this.prefs.set("clock", clock); this.onChange();
       return changes;

@@ -24,7 +24,7 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 | 阅读预览与切换 | 预览 PDF，切换标签页，按大纲标题跳转或分屏阅读。大纲会跟随当前章节，检索时保留上级标题。 |
 | 目录与命令 | 进入目录、保存搜索或 RSS，运行当前可用的 Zotero 和插件命令。 |
 | 复制与批量操作 | 多选文献，批量打开、定位、加入目录，或按选定的 CSL 样式复制引文和参考文献；也可以直接复制 PDF 文件。 |
-| 保存搜索 | 将常用查询存为动态搜索，拖入同一文库的目录，或排在其他搜索和目录前后。可用 WebDAV 同步这套布局。 |
+| 保存搜索 | 将常用查询存为动态搜索。可拖入同一文库的目录或另一条保存搜索，也可拖动排序。WebDAV 可同步这套布局。 |
 
 <a id="install-zh"></a>
 
@@ -42,7 +42,9 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 ### 快速上手
 
-按 `Alt+O`。空输入显示最近阅读；输入关键词搜索当前文库，例如 `树冠 :(2025)`。用上下方向键选中文献，按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页；没有阅读附件时，在文库中选中条目。`Esc` 关闭面板。
+按 `Alt+O`。空输入显示最近阅读；输入关键词搜索当前文库，例如 `树冠 :(2025)`。用 `↓` 进入结果，也可用 `Alt+↑`、`Alt+↓` 选中文献。按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页；没有阅读附件时，在文库中选中条目。`Esc` 关闭面板。
+
+光标在输入框、当前停在首条结果时，按 `↑` 调出上一条查询，再用 `↑`、`↓` 翻看历史。向下翻到头会回到这次的输入。本机保留最近 30 条文献查询，回调时一并恢复字段条件和已选范围。
 
 普通检索默认以灰色提示最近 3 秒内复制的纯文本。按空格采用这段文字，按 `Enter` 采用并执行；直接输入会丢弃建议。可在「检索 → 使用最近复制的文字」关闭建议，或把有效时长改为 1 至 60 秒。高级搜索和独立切换模式不读取剪贴板，未确认的建议不写入查询历史。
 
@@ -106,7 +108,7 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 PDF 按文件复制，目标软件需支持粘贴文件。引文和参考文献同时提供 HTML 和纯文本。批量复制会去重，缺少本机 PDF 的条目保留以便重试。
 
-面板底部的 CSL 菜单可临时切换样式。在「检索 → 引用复制」中可设置默认样式、语言和按应用匹配的规则。例如，Windows 上可为 `powerpnt.exe` 选简短的样式，为 `winword.exe` 选 GB/T 7714；macOS 上对应的应用名是 `Microsoft PowerPoint` 和 `Microsoft Word`。样式需先安装到 Zotero。规则匹配唤起面板前使用的外部应用，不读取文档标题；手动选择优先，无法识别应用时用默认样式。
+面板底部的 CSL 菜单可临时切换样式。在独立的「引用复制」设置页，可设置默认 CSL、引用语言和按应用匹配的规则。例如，Windows 上可为 `powerpnt.exe` 选简短的样式，为 `winword.exe` 选 GB/T 7714；macOS 上对应的应用名是 `Microsoft PowerPoint` 和 `Microsoft Word`。样式需先安装到 Zotero。规则匹配唤起面板前使用的外部应用，不读取文档标题；手动选择优先，无法识别应用时用默认样式。引用字体默认留空，填写字体名后用「保留源格式」粘贴才会带上字体。
 
 PPT CSL 推荐：
 
@@ -165,22 +167,22 @@ PPT CSL 推荐：
 
 #### 将保存搜索放进目录并排序
 
-在 Zotero 左侧文库树中，拖动**保存搜索本身**。放在同一文库的目录行中央，会把它移入该目录；放在目录或另一条保存搜索的上、下边缘，看到横线后松手，就会排在目标前、后。拖到文库名称上可移回顶层。右键保存搜索，选「恢复默认搜索位置」可撤销自定义位置。
+在 Zotero 左侧文库树中，拖动**保存搜索本身**。放在同一文库的目录或保存搜索行中央，会把它移入该行下；放在上、下边缘，看到横线后松手，就会排在目标前、后。拖到文库名称上可移回顶层。右键保存搜索，选「恢复默认搜索位置」可撤销自定义位置。
 
-移动搜索不会把命中的文献加入目录。要归档当前结果，先打开保存搜索，在中间的条目列表中选中文献，再把所选条目拖到目标目录。以后新命中的文献不会自动加入这个普通目录。
+调整保存搜索的位置不会修改搜索条件，也不会移动文献。要把当前结果加入目录，直接从检索面板拖动单条或多选条目，或打开保存搜索后从 Zotero 的条目列表拖动。以后新命中的文献不会自动加入那个目录。
 
 <a id="sync-zh"></a>
 
 ### 设置与同步
 
-设置分为「检索」「切换」「命令」「外观」「WebDAV 同步」五页。可调整快捷键、默认范围、预览、面板大小、主题和高亮颜色。界面语言可跟随 Zotero，也可单独选 English 或简体中文。默认不会恢复上次查询；配置支持导入、导出和重置。
+设置分为「检索」「引用复制」「切换」「命令」「外观」「WebDAV 同步」六页。可调整快捷键、默认范围、预览、面板大小、主题和高亮颜色。界面语言可跟随 Zotero，也可单独选 English 或简体中文。默认不会恢复上次查询；配置支持导入、导出和重置。
 
 不配置 WebDAV 也能检索。需要跨设备同步时，在每台设备上分别填写地址、用户名和凭据。凭据存入本机安全存储，可单独关闭插件设置同步。
 
 | 数据 | 去向 |
 | --- | --- |
 | 文献元数据、原生查询条件、文献的目录归属 | 由 Zotero 同步。 |
-| 保存搜索布局、扩展查询规则、可移植设置（含回车动作和 CSL 规则） | 通过插件的 WebDAV 同步。 |
+| 保存搜索布局、扩展查询规则、可移植设置（含回车动作、引用字体和 CSL 规则） | 通过插件的 WebDAV 同步。 |
 | WebDAV 用户名和凭据、设备标识、全局快捷键、查询历史、最近阅读 | 留在本机，不写入配置导出文件。 |
 
 布局改动立即在本机生效。离线时保留待同步的改动；启用自动同步后，默认每 60 秒检查一次，合并冲突，失败时显示错误。服务器地址不参与自动同步，但手动导出的配置包含该地址，分享文件前请检查。
@@ -230,7 +232,7 @@ The papers, authors and collections in both examples are fictional.
 | Reading and previews | Preview a PDF, switch tabs or jump to a heading in the current view or a split pane. The outline follows your reading position and keeps parent headings visible when you search. |
 | Collections and commands | Open a collection, saved search or RSS feed. Run commands available from Zotero and its plugins in the current context. |
 | Clipboard and batch actions | Open, locate or file several papers at once. Copy their PDFs, or copy citations and bibliography entries in your chosen CSL style. |
-| Saved searches | Save a query, move it into a collection in the same library, or place it before or after another search or collection. WebDAV can sync this layout. |
+| Saved searches | Save a query, nest it under a collection or another saved search in the same library, or drag it to reorder it. WebDAV can sync this layout. |
 
 <a id="install-en"></a>
 
@@ -248,7 +250,9 @@ Zotero checks this repository’s [update feed][updates] for new versions. To ch
 
 ### Quick start
 
-Press `Alt+O`. Leave the search box empty to see recent reading, or type a query such as `canopy :(2025)` to search the current library. Pick a paper with the arrow keys. `Enter` opens its preferred PDF or EPUB, switches to the attachment’s tab if it’s already open, or selects the item in the library if it has no reader attachment. `Esc` closes the panel.
+Press `Alt+O`. Leave the search box empty to see recent reading, or type a query such as `canopy :(2025)` to search the current library. Press `↓` to move into the results, or use `Alt+↑` and `Alt+↓` to select a paper. `Enter` opens its preferred PDF or EPUB, switches to the attachment’s tab if it’s already open, or selects the item in the library if it has no reader attachment. `Esc` closes the panel.
+
+With the cursor in the search box and the first result selected, press `↑` to recall the previous query. Use `↑` and `↓` to browse; going past the newest query brings back your draft. The last 30 item searches stay on this device, including field filters and any selected scope.
 
 If you copied plain text in the last three seconds, regular search shows it in gray. Press Space to keep the text, `Enter` to accept and act on it, or start typing to discard it. Under **Search → Use recently copied text**, you can turn suggestions off or set the time limit to between 1 and 60 seconds. Advanced search and the dedicated switchers don’t read the clipboard. Unaccepted suggestions stay out of your query history.
 
@@ -312,7 +316,7 @@ To file several papers together, select them and click the folder with a plus si
 
 PDFs go on the clipboard as files, so the receiving app must support pasting files. Citations and bibliographies are available as both HTML and plain text. Batch copying removes duplicates; when a local PDF is missing, that item stays selected for another try.
 
-Use the CSL menu at the bottom of the panel to switch styles for the current task. Under **Search → Citations**, set a default style and language or choose styles by app. On Windows, for example, assign a short style to `powerpnt.exe` and GB/T 7714 to `winword.exe`. On macOS, use the names `Microsoft PowerPoint` and `Microsoft Word`. Install the styles in Zotero first. Rules use the app you were in before opening the launcher; they don’t read document titles. A manual choice takes precedence. If the plugin can’t identify the app, it uses the default style.
+Use the CSL menu at the bottom of the panel to switch styles for the current task. The **Citations** settings tab lets you set the default CSL, language and app rules. On Windows, for example, assign a short style to `powerpnt.exe` and GB/T 7714 to `winword.exe`. On macOS, use `Microsoft PowerPoint` and `Microsoft Word`. Install the styles in Zotero first. Rules use the app you were in before opening the launcher; they don’t read document titles. A manual choice takes precedence. If the plugin can’t identify the app, it uses the default style. The font field can stay blank. If you enter a font name, choose Keep Source Formatting when pasting.
 
 PPT CSL Recommend：
 
@@ -371,22 +375,22 @@ Native conditions update as items and memberships change. Author aliases and wil
 
 #### Moving and sorting saved searches
 
-Drag the **saved search itself** in Zotero’s left-hand library tree. Drop it in the middle of a collection row to move it inside that collection. To change its order, drag to the upper or lower edge of a collection or another saved search and release when the insertion line appears. Drop it on the library name to return it to the top level. To undo a custom placement, right-click the search and choose **Reset search location**.
+Drag the **saved search itself** in Zotero’s left-hand library tree. Drop it on the center of a collection or saved-search row in the same library to nest it there. To reorder, drag to the upper or lower edge and release when the insertion line appears. Drop it on the library name to return it to the top level. To undo a custom placement, right-click the search and choose **Reset search location**.
 
-Moving a search doesn’t file the papers it finds. To add the current results to a collection, open the saved search, select the papers in the middle pane, and drag those items to the collection. Future matches won’t be added to the collection automatically.
+Moving a saved search leaves its conditions and the papers it finds unchanged. To file the current results, drag one or more items from the launcher or from Zotero’s item list into a collection. Future matches won’t be added to the collection automatically.
 
 <a id="sync-en"></a>
 
 ### Settings and sync
 
-There are five settings tabs: **Search**, **Switchers**, **Commands**, **Appearance** and **WebDAV sync**. They cover shortcuts, default scope, previews, panel size, theme and highlight colors. The interface can follow Zotero’s language or use English or Simplified Chinese. Restoring the last query is off by default. You can import, export or reset your configuration.
+The settings tabs are **Search**, **Citations**, **Switchers**, **Commands**, **Appearance** and **WebDAV sync**. They cover shortcuts, default scope, previews, panel size, theme and highlight colors. The interface can follow Zotero’s language or use English or Simplified Chinese. Restoring the last query is off by default. You can import, export or reset your configuration.
 
 Search works without WebDAV. To sync across devices, enter the server URL, username and credentials on each device. The plugin keeps credentials in local secure storage. You can turn off settings sync separately.
 
 | Data | Where it goes |
 | --- | --- |
 | Item metadata, native search conditions and collection memberships | Zotero syncs these. |
-| Saved-search layout, extended query rules and portable settings, including Enter actions and CSL rules | The plugin syncs these over WebDAV. |
+| Saved-search layout, extended query rules and portable settings, including Enter actions, citation font and CSL rules | The plugin syncs these over WebDAV. |
 | WebDAV username and credentials, device ID, global shortcut, query history and recent reading | Stay on the device and are left out of configuration exports. |
 
 Layout changes take effect locally right away, including when you’re offline. With automatic sync enabled, the plugin checks every 60 seconds by default, merges conflicting changes and reports any errors. The server URL doesn’t sync, but it does appear in manually exported settings. Check that file before sharing it.

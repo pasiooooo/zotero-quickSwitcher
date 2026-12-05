@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildLocationTree, locationMatchRanges } from "../src/location-tree.mjs";
+import { buildLocationTree, locationMatchRanges, savedSearchLocations } from "../src/location-tree.mjs";
 
 test("shared ancestors are shown once while direct memberships keep separate terminals", () => {
   const paths = [
@@ -46,4 +46,17 @@ test("stable path keys distinguish same-named siblings and libraries with matchi
   ]);
   assert.equal(tree.size, 2); assert.equal(tree.get("u").children.size, 2);
   assert.deepEqual([...tree.get("u").children.keys()], ["A", "B"]);
+});
+
+test("nested saved searches use their real parent paths even if children arrive first", () => {
+  const library = { key: "u", name: "Library" }, collections = new Map([["FOLDER01", { kind: "collection", key: "FOLDER01", pathSegments: ["Library", "Projects"], pathKeys: ["u", "FOLDER01"] }]]);
+  const searches = [
+    { libraryID: 1, id: 2, key: "CHILD001", name: "Open issues" }, { libraryID: 1, id: 1, key: "PARENT01", name: "Archive" },
+    { libraryID: 1, id: 3, key: "CHILD002", name: "Missing parent" }, { libraryID: 1, id: 4, key: "REMOVED1", name: "Deleted", deleted: true },
+  ];
+  const placements = { CHILD001: { parentSearchKey: "PARENT01" }, PARENT01: { parentCollectionKey: "FOLDER01" }, CHILD002: { parentSearchKey: "REMOVED1" } };
+  const [child, parent, fallback] = savedSearchLocations(searches, library, collections, key => placements[key]);
+  assert.equal(child.path, "Library › Projects › Archive › Open issues"); assert.equal(child.parentSearchKey, parent.key);
+  assert.deepEqual(child.pathKeys, ["u", "FOLDER01", "search:PARENT01", "search:CHILD001"]); assert.equal(parent.parentCollectionKey, "FOLDER01");
+  assert.equal(fallback.path, "Library › Missing parent"); assert.equal(fallback.parentSearchKey, null);
 });

@@ -391,6 +391,47 @@ test("multi-selection supports ranges and all matching IDs beyond the rendered p
   view.clearSelection(); assert.equal(view.picked.size, 0); assert.deepEqual(view.chosenRows().map(row => row.itemID), [3]);
 });
 
+test("modifier left-clicks on result content toggle items, resize a range, and keep explicit location links", () => {
+  const view = uiPopup(), operations = [];
+  view.rows = [1, 2, 3, 4, 5].map(itemID => ({ kind: "item", itemID }));
+  view.rowNodes = view.rows.map((_, index) => { const node = new UINode(view.doc, "html"); node.setAttribute("data-index", String(index)); return node; });
+  view.picked = new Map(); view.activate = () => operations.push("open");
+  const picked = () => [...view.picked.values()].map(row => row.itemID);
+  const click = (index, input = {}, control) => {
+    const event = { button: 0, detail: 1, target: { closest: selector => selector === "[data-index]" ? view.rowNodes[index] : selector === control ? {} : null },
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...input };
+    const selected = view.selectResultByClick(event);
+    assert.equal(!!event.defaultPrevented, selected); assert.equal(!!event.stopped, selected);
+    return selected;
+  };
+  view.hoverResult({ movementX: 20 }, 3); assert.equal(view.selected, 3);
+  assert.equal(click(3, { shiftKey: true }), true); assert.deepEqual(picked(), [1, 2, 3, 4]);
+  click(1, { shiftKey: true }); assert.deepEqual(picked(), [1, 2]);
+  click(4, { ctrlKey: true }); assert.deepEqual(picked(), [1, 2, 5]);
+  click(0, { ctrlKey: true }); assert.deepEqual(picked(), [2, 5]);
+  click(2, { metaKey: true }); click(3, { metaKey: true, shiftKey: true }); assert.deepEqual(picked(), [2, 5, 3, 4]);
+  assert.equal(click(0, { ctrlKey: true }, "button.qs-location-name"), false);
+  assert.equal(click(0, { shiftKey: true }, ".qs-result-check"), false);
+  assert.equal(click(0, { ctrlKey: true, button: 2 }), false);
+  assert.equal(click(0, { ctrlKey: true, detail: 0 }), false);
+  view.ready = false; assert.equal(click(0, { ctrlKey: true }), true); assert.deepEqual(picked(), [2, 5, 3, 4]); view.ready = true;
+  assert.deepEqual(operations, []);
+  assert.equal(click(0), false); view.clickResult({ button: 0 }, 0); assert.deepEqual(operations, ["open"]); assert.deepEqual(picked(), []);
+});
+
+test("Ctrl+Space and Shift+arrow keys share the result selection without browsing query history", async () => {
+  const view = uiPopup(); view.rows = [1, 2, 3].map(itemID => ({ kind: "item", itemID }));
+  view.selected = 1; view.picked = new Map(); view.hasMoreRows = () => false;
+  const get = view.app.prefs.get; view.app.prefs.get = name => name === "queryHistory" ? [{ text: "older", bindings: [], scopes: [] }] : get(name);
+  const key = async (key, modifiers) => {
+    const event = { key, target: view.input, preventDefault() { this.defaultPrevented = true; }, ...modifiers };
+    await view.keydown(event); assert.ok(event.defaultPrevented);
+  };
+  await key(" ", { ctrlKey: true }); assert.deepEqual(view.chosenRows().map(row => row.itemID), [2]);
+  await key("ArrowDown", { shiftKey: true }); assert.deepEqual(view.chosenRows().map(row => row.itemID), [2, 3]);
+  await key("ArrowUp", { shiftKey: true }); assert.deepEqual([...view.picked.values()].map(row => row.itemID), [2]);
+});
+
 test("switcher select-all includes unloaded directory and outline matches", () => {
   for (const mode of ["directories", "outline"]) {
     const view = uiPopup(); view.mode = view.switchMode = mode; view.picked = new Map(); view.rowNodes = [];
@@ -533,6 +574,64 @@ test("a missing default CSL leaves installed styles available for explicit recov
   view.manualStyleID = "available"; await view.refreshStyles(); assert.equal(view.styleMenu.value, "available");
 });
 
+test("up/down recalls scoped and bound searches, then returns to the untouched draft", () => {
+  const view = uiPopup(), text = ">fracture /(Core) ", start = text.indexOf("/");
+  const scopes = [{ type: "directory", marker: start, open: start + 1, close: start + 6 }];
+  const bindings = [["directory:Core", { kind: "collection", key: "PROJECT1", libraryID: 7 }]];
+  const history = [{ text, scopes, bindings, scope: { libraryID: 7, collectionKey: "SOURCE22", collectionName: "Original" } }, { text: "older", bindings: [], scopes: [] }];
+  const get = view.app.prefs.get; view.app.prefs.get = key => key === "queryHistory" ? history : get(key);
+  view.inputScopes = new InputScopes(); view.input.value = "draft"; view.input.setSelectionRange(1, 3);
+  const key = (key, modifiers = {}) => view.keydown({ target: view.input, key, preventDefault() {}, ...modifiers });
+  key("ArrowUp");
+  assert.equal(view.input.value, text); assert.deepEqual(view.inputScopes.records, scopes);
+  assert.equal(view.spec().filters[0].ref.key, "PROJECT1"); assert.equal(view.spec().scope.collectionKey, "SOURCE22");
+  key("ArrowUp"); key("ArrowUp"); assert.equal(view.input.value, "older");
+  key("ArrowDown"); assert.equal(view.input.value, text);
+  key("ArrowDown"); assert.equal(view.input.value, "draft"); assert.equal(view.input.selectionStart, 1); assert.equal(view.input.selectionEnd, 3);
+  assert.equal(view.historyBrowse, null); assert.deepEqual(view.inputScopes.records, []);
+  const navigations = []; view.navigate = (...args) => navigations.push(args);
+  view.selected = 1; key("ArrowUp"); key("ArrowDown", { altKey: true });
+  assert.equal(view.input.value, "draft"); assert.deepEqual(navigations.map(([step]) => step), [-1, 1]);
+  view.selected = 0; view.switchMode = "tabs"; key("ArrowUp"); assert.equal(view.input.value, "draft");
+});
+
+test("settled queries enter a bounded history without saving unconfirmed clipboard text or stale runs", () => {
+  const view = uiPopup(), values = new Map(), timers = new Map();
+  let timer = 0; view.win = { setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id) };
+  const get = view.app.prefs.get; view.app.prefs = { get: key => values.get(key) ?? get(key), set: (key, value) => values.set(key, value) };
+  view.revision = 1; view.input.value = "draft"; view.clipboardDraft = true;
+  view.queueQueryHistory(view.revision); assert.equal(timers.size, 0);
+  view.clipboardDraft = false; view.queueQueryHistory(view.revision); view.revision++;
+  timers.get(view.historyTimer)(); assert.equal(values.has("queryHistory"), false);
+  for (let i = 1; i <= 33; i++) { view.input.value = `query ${i}`; view.queueQueryHistory(view.revision); timers.get(view.historyTimer)(); }
+  view.input.value = "query 12"; view.rememberQuery();
+  const history = values.get("queryHistory");
+  assert.equal(history.length, 30); assert.deepEqual(history.slice(0, 2).map(entry => entry.text), ["query 12", "query 33"]);
+  assert.equal(history.filter(entry => entry.text === "query 12").length, 1);
+});
+
+test("result drags use Zotero payloads in search order and only mark direct collection members as movable", t => {
+  const previous = globalThis.Zotero, view = uiPopup(), calls = [];
+  const folder = { id: 42, libraryID: 7, key: "FOLDER42" }, items = [1, 2, 3].map(id => ({ id, libraryID: 7, inCollection: key => key === 42 && id !== 3 }));
+  globalThis.Zotero = { Items: { get: ids => ids.map(id => items.find(item => item.id === id)) }, Collections: { getByLibraryAndKey: () => folder }, DragDrop: {},
+    CollectionTreeRow: class { constructor(_view, type, ref) { Object.assign(this, { type, ref }); } },
+    Utilities: { Internal: { onDragItems(event, ids) { calls.push({ ids, source: Zotero.DragDrop.currentDragSource }); event.dataTransfer.setData("zotero/item", ids.join(",")); } } } };
+  t.after(() => { globalThis.Zotero = previous; });
+  view.root = new UINode(view.doc, "html"); view.currentSpec = { scope: { type: "collection", collectionKey: "FOLDER42", libraryID: 7 } };
+  view.rows = items.map(({ id }) => ({ kind: "item", itemID: id })); view.itemIDs = [1, 2, 3];
+  view.rowNodes = view.rows.map((_, index) => { const node = new UINode(view.doc, "html"); node.setAttribute("data-index", index); return node; });
+  for (const index of [1, 0]) assert.equal(view.selectResultByClick({ button: 0, detail: 1, ctrlKey: true,
+    target: { closest: selector => selector === "[data-index]" ? view.rowNodes[index] : null }, preventDefault() {}, stopPropagation() {} }), true);
+  const data = new Map(), event = { dataTransfer: { setData: (type, value) => data.set(type, value) }, preventDefault() { this.prevented = true; } };
+  assert.equal(view.startItemDrag(event, view.rows[1]), true);
+  assert.equal(data.get("zotero/item"), "1,2"); assert.deepEqual(calls[0].ids, [1, 2]); assert.equal(calls[0].source.ref, folder);
+  assert.equal(view.root.getAttribute("data-qs-item-drag"), "true"); view.endItemDrag();
+  assert.equal(Zotero.DragDrop.currentDragSource, null); assert.equal(view.root.getAttribute("data-qs-item-drag"), undefined);
+  assert.equal(view.startItemDrag(event, view.rows[2]), true);
+  assert.deepEqual(calls[1].ids, [3]); assert.equal(calls[1].source.type, "search"); view.endItemDrag();
+  view.ready = false; assert.equal(view.startItemDrag(event, view.rows[0]), false); assert.ok(event.prevented); assert.equal(calls.length, 2);
+});
+
 test("a batch continues after an item fails and retains only that item for retry", async () => {
   const view = uiPopup(); view.rows = [1, 2, 3].map(itemID => ({ kind: "item", itemID })); view.rowNodes = []; view.selected = 0;
   view.picked = new Map(view.rows.map(row => ["item:" + row.itemID, row])); let calls = [];
@@ -585,12 +684,16 @@ test("a refreshed result set resets the previous range-selection anchor", async 
   const view = uiPopup(), previous = globalThis.Zotero;
   globalThis.Zotero = { Libraries: { get: () => ({ name: "Library" }) } };
   view.input.value = "first"; view.revision = 1;
-  view.app.search = { prepare: async spec => spec, search: async () => ({ results: [1, 2, 3].map(itemID => ({ kind: "item", itemID })), total: 3 }) };
+  let ids = [1, 2, 3];
+  view.app.search = { prepare: async spec => spec, search: async () => ({ results: ids.map(itemID => ({ kind: "item", itemID })), total: ids.length }) };
   view.app.prefs.get = key => key === "limit" ? 20 : key === "defaultScope" ? "library" : undefined;
   view.renderRows = () => {}; view.renderFilterSummary = () => {};
   view.rowNodes = []; view.save = {}; view.status = {};
   try {
     await view.run(); view.toggleSelection(2); assert.equal(view.selectionAnchor, 2);
+    ids = [3, 1, 2]; view.revision++; await view.run(); assert.equal(view.selectionAnchor, 0);
+    view.selectRange(1); assert.deepEqual(view.chosenRows().map(row => row.itemID), [3, 1]);
+    ids = [1, 2, 3];
     view.input.value = "next"; view.revision++; await view.run();
     assert.equal(view.selectionAnchor, null); assert.equal(view.selected, 0);
     view.selectRange(1); assert.deepEqual(view.chosenRows().map(row => row.itemID), [1, 2]);
@@ -635,7 +738,9 @@ test("Ctrl/Cmd+A selects query text before result selection, including protected
   } finally { globalThis.Zotero = previous; }
 });
 
-test("clipboard drafts accept Enter and Space, while other keys discard the entire suggestion", () => {
+test("clipboard drafts accept Enter and Space, while other keys discard the entire suggestion", t => {
+  const previous = globalThis.Zotero; globalThis.Zotero = { isMac: false };
+  t.after(() => { globalThis.Zotero = previous; });
   for (const key of ["Enter", " ", "x", "ArrowDown", "Control", "Backspace"]) {
     const view = uiPopup(); view.input.value = "fault"; view.clipboardDraft = true;
     view.inputShell = { dataset: { clipboardDraft: "true" } }; view.inputScopes = new InputScopes(view.input.value);

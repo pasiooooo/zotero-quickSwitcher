@@ -60,8 +60,9 @@ test("Tab exits the innermost query block, then its parent, and never invokes ta
   const view = Object.create(Launcher.prototype); Object.assign(view, { input, inputMode: "items", filterBindings: new Map(), inputScopes: new InputScopes(value), app: { prefs: { get: () => undefined } }, schedule() { this.mode = this.query().mode; } });
   view.inputScopes.add(0);
   const fire = () => { const event = { key: "Tab", target: input, preventDefault() { this.prevented = true; } }; view.keydown(event); return event; };
-  assert.equal(fire().prevented, true); assert.equal(input.selectionEnd, value.indexOf(")") + 1);
-  assert.equal(fire().prevented, true); assert.equal(input.selectionEnd, value.lastIndexOf(")") + 1);
+  assert.equal(fire().prevented, true); assert.equal(input.value, "@(Alice OR (Bob) ) ");
+  assert.equal(input.selectionEnd, input.value.indexOf(")") + 2);
+  assert.equal(fire().prevented, true); assert.equal(input.selectionEnd, input.value.length);
   assert.equal(view.inputMode, "items"); assert.equal(view.mode, "items");
 });
 

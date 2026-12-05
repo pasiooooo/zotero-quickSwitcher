@@ -9,6 +9,7 @@ import { t, localize } from "./i18n.mjs";
 // What each Enter chord runs per mode; "" leaves the chord unassigned.
 export const ACTIONS = Object.freeze({ items: ["read", "locate", "window", "web", "pdf", "citation", "bibliography"], tabs: ["switch", "window", "web", "pdf", "citation", "bibliography"], outline: ["jump", "split"], directories: ["open", "parent"] });
 export const ACTION_KEYS = Object.freeze(["enter", "shift", "ctrl", "alt"]);
+export const QUERY_HISTORY_LIMIT = 30;
 
 export const DEFAULTS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEFAULT_PREFIXES).map(([type, marker]) => [`${type}Prefix`, marker])),
@@ -17,7 +18,7 @@ export const DEFAULTS = Object.freeze({
   defaultScope: "library", recursive: true,
   fields: ["title", "creator", "date", "DOI", "citationKey", "tag", "abstractNote"],
   sources: { notes: false, annotations: false, fulltext: false },
-  citationStyle: "", citationLocale: "", citationRules: [],
+  citationStyle: "", citationFont: "", citationLocale: "", citationRules: [],
   actions: {
     items: { enter: "read", shift: "window", ctrl: "locate", alt: "web" },
     tabs: { enter: "switch", shift: "window", ctrl: "", alt: "web" },
@@ -28,12 +29,12 @@ export const DEFAULTS = Object.freeze({
   clipboardSearch: true, clipboardSeconds: 3,
   language: "auto", theme: "auto", density: "normal", fontSize: 14, width: 62, height: 80, highlightColor: "#f2d46c",
   syncEnabled: true, syncSettings: true, syncInterval: 60, davURL: "", davUsername: "",
-  recentItems: [], lastQuery: "", lastQueryBindings: [], lastQueryScopes: [],
+  recentItems: [], lastQuery: "", lastQueryBindings: [], lastQueryScopes: [], queryHistory: [],
 });
 
 const numeric = { limit: [5, 200], locationsVisible: [1, 8], clipboardSeconds: [1, 60], fontSize: [12, 22], width: [30, 100], height: [40, 100], syncInterval: [15, 3600] };
 const choices = { language: ["auto", "en-US", "zh-CN"], defaultScope: ["library", "all"], theme: ["auto", "light", "dark"], density: ["compact", "normal", "spacious"] };
-const privateSettings = new Set(["deviceID", "clock", "davUsername", "recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes"]);
+const privateSettings = new Set(["deviceID", "clock", "davUsername", "recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes", "queryHistory"]);
 // A system-wide chord belongs to one machine, so files and sync never carry it.
 const deviceSettings = new Set(["globalShortcut"]);
 const shortcutNames = ["launcherShortcut", "tabsShortcut", "advancedShortcut", "outlineShortcut", "directoryShortcut", "commandShortcut"];
@@ -41,7 +42,7 @@ export const MODE_PREFIXES = Object.freeze({ tabsPrefix: "tabsShortcut", outline
 const prefixNames = Object.keys(DEFAULT_PREFIXES).map(type => `${type}Prefix`);
 export const CONFIG_GROUPS = Object.freeze({ prefixes: prefixNames, shortcuts: shortcutNames,
   ...Object.fromEntries(Object.keys(DEFAULTS).filter(name => !privateSettings.has(name) && !name.startsWith("dav") && !name.startsWith("sync")
-    && name !== "locationsVisible" && name !== "globalShortcut" && !prefixNames.includes(name) && !shortcutNames.includes(name)).map(name => [name, [name]])) });
+    && name !== "locationsVisible" && !deviceSettings.has(name) && !prefixNames.includes(name) && !shortcutNames.includes(name)).map(name => [name, [name]])) });
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 
 export function shortcutPrefix(value) {
@@ -137,6 +138,10 @@ export function validatePreference(name, value, migrating = false) {
   if (name === "fields" && (!Array.isArray(value) || !value.length || value.some(f => !DEFAULTS.fields.includes(f)))) throw new Error(t("检索字段无效"));
   if (name === "sources" && (!value || ["notes", "annotations", "fulltext"].some(k => typeof value[k] !== "boolean") || Object.keys(value).some(k => !["notes", "annotations", "fulltext"].includes(k)))) throw new Error(t("正文选项无效"));
   if (name === "citationStyle" && (typeof value !== "string" || value.length > 2048)) throw new Error(t("引用格式无效"));
+  if (name === "citationFont") {
+    if (typeof value !== "string" || /[\u0000-\u001f\u007f-\u009f]/u.test(value) || value.trim().length > 160) throw new Error(t("引用字体无效"));
+    value = value.trim();
+  }
   if (name === "citationLocale" && (typeof value !== "string" || value !== "" && !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$/u.test(value))) throw new Error(t("引用语言无效"));
   if (name === "citationRules") {
     if (!Array.isArray(value) || value.length > 64 || value.some(rule => !rule || typeof rule !== "object" || Array.isArray(rule)
@@ -164,6 +169,20 @@ export function validatePreference(name, value, migrating = false) {
     || entry[1].kind === "venue" && !["publicationTitle", "publisher"].includes(entry[1].field)
     || entry[1].kind === "outline" && !Number.isSafeInteger(entry[1].attachmentID)
     || entry[1].kind !== "library" && (typeof entry[1].key !== "string" || !entry[1].key || entry[1].key.length > 2048)))) throw new Error(t("查询筛选引用无效"));
+  if (name === "queryHistory") {
+    const invalid = () => new Error(t("搜索历史记录无效"));
+    if (!Array.isArray(value) || value.length > QUERY_HISTORY_LIMIT) throw invalid();
+    value = value.map(entry => {
+      if (typeof entry?.text !== "string" || !entry.text.trim() || entry.text.length > 2048) throw invalid();
+      const { text, scope } = entry, bindings = validatePreference("lastQueryBindings", entry.bindings), scopes = validatePreference("lastQueryScopes", entry.scopes);
+      if (scopes.some(record => record.close >= text.length)) throw invalid();
+      if (!scope) return { text, bindings, scopes };
+      const { libraryID, libraryName, collectionKey, collectionName, searchKey, searchName } = scope;
+      if (!Number.isSafeInteger(libraryID) || libraryID <= 0 || collectionKey && searchKey || [collectionKey, searchKey].some(key => key != null && (typeof key !== "string" || !/^[A-Z0-9]{8}$/u.test(key)))
+        || [libraryName, collectionName, searchName].some(label => label != null && (typeof label !== "string" || label.length > 2048))) throw invalid();
+      return { text, bindings, scopes, scope: { libraryID, libraryName, collectionKey, collectionName, searchKey, searchName } };
+    });
+  }
   if (name === "davURL" && value) {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw new Error(t("WebDAV 地址须为不含凭据和查询参数的 HTTP(S) URL"));
@@ -225,6 +244,16 @@ export class Prefs {
       const after = Object.fromEntries(Object.keys(DEFAULT_PREFIXES).map(type => [type, updates.has(`${type}Prefix`) ? updates.get(`${type}Prefix`) : before[type]]));
       if (new Set(Object.values(after)).size !== prefixNames.length || after.current === "'" && Object.entries(after).some(([type, marker]) => type !== "current" && marker === "‘")) throw new Error(t("引导符重复，请为各模式选择不同字符"));
       if (!updates.has("lastQuery") && this.get("lastQuery")) checked.push(["lastQuery", migrateLauncherPrefixes(this.get("lastQuery"), before, after)]);
+      if (!updates.has("queryHistory") && prefixNames.some(name => before[name.slice(0, -6)] !== after[name.slice(0, -6)])) {
+        const history = this.get("queryHistory");
+        if (history.length) checked.push(["queryHistory", history.map(entry => {
+          const scopes = entry.scopes.map(scope => ({ ...scope }));
+          const text = migrateLauncherPrefixes(entry.text, before, after, (index, delta) => {
+            if (delta) for (const scope of scopes) for (const field of ["marker", "open", "close"]) if (scope[field] > index) scope[field] += delta;
+          });
+          return { ...entry, text, scopes };
+        }).filter(entry => entry.text.length <= 2048)]);
+      }
     }
     if (checked.some(([name]) => shortcutNames.includes(name))) {
       const updates = new Map(checked), seen = new Map();
@@ -303,7 +332,7 @@ const descriptions = {
   restoreQuery: "恢复上次查询", preview: "默认展开预览", theme: "主题", density: "列表密度",
   clipboardSearch: "使用最近复制的文字", clipboardSeconds: "复制后有效时长（秒）",
   language: "语言", fontSize: "字号", width: "最大宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
-  citationStyle: "默认 CSL", citationLocale: "引用语言",
+  citationStyle: "默认 CSL", citationFont: "引用字体", citationLocale: "引用语言",
   syncEnabled: "启用 WebDAV 自动同步", syncSettings: "同步插件配置", syncInterval: "后台检查间隔（秒）", davURL: "WebDAV 地址", davUsername: "用户名",
 };
 export const ACTION_LABELS = Object.freeze({ read: "打开 PDF", locate: "打开所在目录", window: "新窗口打开 PDF", web: "打开 DOI 或 URL", switch: "切换到标签页", jump: "跳转", split: "分屏打开", open: "进入目录", parent: "上级目录", pdf: "复制 PDF 文件", citation: "复制引文", bibliography: "复制参考文献" });
@@ -482,17 +511,31 @@ export function renderPreferences(win, app) {
       input => { app.prefs.set("sources", { ...app.prefs.get("sources"), [key]: input.checked }); say("设置已保存"); });
   }
   sources.append(checks);
-  const citations = section(search, "引用复制", "citations", "Ctrl/Cmd+C 复制 PDF；Ctrl/Cmd+Shift+A 复制引文；Ctrl/Cmd+Shift+C 复制参考文献。支持多选。面板中可临时切换 CSL。");
+  const citations = section(addPanel("citations", "引用复制"), "引用复制", "citations", "Ctrl/Cmd+C 复制 PDF；Ctrl/Cmd+Shift+A 复制引文；Ctrl/Cmd+Shift+C 复制参考文献。支持多选。面板中可临时切换 CSL。");
+  field(citations, "citationFont", "留空不指定字体。粘贴时选择保留源格式。");
   field(citations, "citationLocale", "留空跟随样式，例如 zh-CN 或 en-US。");
-  const styleControls = new Set();
-  const stylePicker = (value, changed, defaultChoice = false) => {
-    const menu = doc.createXULElement("menulist"); menu.setAttribute("native", "true"); menu.setAttribute("aria-label", "CSL");
-    menu.qsStyleValue = value; menu.qsDefaultChoice = defaultChoice;
-    menu.addEventListener("command", () => { try { changed(menu.value); say("设置已保存"); } catch (error) { say(error.message, true); } });
-    styleControls.add(menu); return menu;
+  const stylePicker = (label, changed) => {
+    const menu = doc.createXULElement("menulist"); menu.setAttribute("native", "true"); localize(menu, { "aria-label": label });
+    menu.addEventListener("command", () => {
+      try { changed(menu.value); say("设置已保存"); } catch (error) { menu.qsRefresh?.(); say(error.message, true); }
+    });
+    return menu;
   };
-  const defaultStyle = stylePicker(app.prefs.get("citationStyle"), value => app.prefs.set("citationStyle", value === "native" ? "" : value), true);
-  defaultStyle.setAttribute("data-pref", "citationStyle"); defaultStyle.qsRefresh = () => { defaultStyle.value = app.prefs.get("citationStyle") || "native"; };
+  let visibleStyles = [];
+  const populate = (menu, value, fallback) => {
+    const popup = doc.createXULElement("menupopup");
+    const add = (styleID, title) => {
+      const item = doc.createXULElement("menuitem"); item.setAttribute("value", styleID); item.setAttribute("label", title); popup.append(item);
+    };
+    if (fallback) add("native", t(fallback));
+    for (const style of visibleStyles) add(style.styleID, style.title);
+    if (value && !visibleStyles.some(style => style.styleID === value)) add(value, t("未安装：{style}", { style: value.split("/").at(-1) }));
+    menu.replaceChildren(popup); menu.value = value || "native";
+  };
+  const defaultStyle = stylePicker("默认 CSL", value => app.prefs.set("citationStyle", value === "native" ? "" : value));
+  defaultStyle.setAttribute("data-pref", "citationStyle");
+  defaultStyle.qsRefresh = () => populate(defaultStyle, app.prefs.get("citationStyle"), "跟随 Zotero 快速复制");
+  defaultStyle.qsRefresh();
   option(citations, element(doc, "label", { class: "qs-pref-field" }, [element(doc, "span", { l10n: { text: "默认 CSL" } }), defaultStyle]));
   const slideStyles = element(doc, "ul", { class: "qs-slide-styles" });
   for (const [label, url] of [
@@ -501,26 +544,14 @@ export function renderPreferences(win, app) {
   ]) slideStyles.append(element(doc, "li", {}, [element(doc, "a", { href: url, l10n: { text: label }, onclick: event => { event.preventDefault(); Zotero.launchURL(url); } })]));
   citations.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "PowerPoint 推荐样式：在 Zotero 中安装后，可在应用规则里选用。" } }), slideStyles);
   const ruleList = element(doc, "div", { class: "qs-csl-rules" }); citations.append(ruleList);
-  let visibleStyles = [];
-  const populate = menu => {
-    const popup = doc.createXULElement("menupopup");
-    for (const style of [...(menu.qsDefaultChoice ? [{ styleID: "native", title: t("跟随 Zotero 快速复制") }] : []), ...visibleStyles]) {
-      const item = doc.createXULElement("menuitem"); item.setAttribute("value", style.styleID); item.setAttribute("label", style.title); popup.append(item);
-    }
-    if (menu.qsStyleValue && !visibleStyles.some(style => style.styleID === menu.qsStyleValue)) {
-      const item = doc.createXULElement("menuitem"); item.setAttribute("value", menu.qsStyleValue); item.setAttribute("label", t("未安装：{style}", { style: menu.qsStyleValue.split("/").at(-1) })); popup.append(item);
-    }
-    menu.replaceChildren(popup); menu.value = menu.qsStyleValue || "native";
-  };
   const renderRules = () => {
-    for (const menu of styleControls) if (menu !== defaultStyle) styleControls.delete(menu);
     ruleList.replaceChildren();
     const rules = app.prefs.get("citationRules");
     for (const [index, rule] of rules.entries()) {
       const name = element(doc, "input", { value: rule.app, "aria-label": t("应用"), placeholder: "powerpnt.exe / winword.exe" }); name.value = rule.app;
       const update = () => { const next = app.prefs.get("citationRules"); next[index] = { ...rule, app: name.value, styleID: menu.value }; app.prefs.set("citationRules", next); };
       name.addEventListener("change", () => { try { update(); say("设置已保存"); } catch (error) { name.value = rule.app; say(error.message, true); } });
-      const menu = stylePicker(rule.styleID, () => update()); populate(menu);
+      const menu = stylePicker("CSL", () => update()); populate(menu, rule.styleID);
       ruleList.append(element(doc, "div", { class: "qs-csl-rule" }, [name, menu, element(doc, "button", { type: "button", l10n: { text: "移除", "aria-label": "移除应用规则" }, onclick: () => {
         const next = app.prefs.get("citationRules"); next.splice(index, 1); app.prefs.set("citationRules", next); renderRules();
       } })]));
@@ -532,8 +563,8 @@ export function renderPreferences(win, app) {
       const rules = app.prefs.get("citationRules"); let index = 1; while (rules.some(rule => rule.app === `app-${index}`)) index++;
       app.prefs.set("citationRules", [...rules, { app: `app-${index}`, styleID: visibleStyles[0].styleID }]); renderRules();
     } }));
-  populate(defaultStyle); renderRules();
-  app.clipboard?.styles().then(styles => { if (!root.isConnected) return; visibleStyles = styles; populate(defaultStyle); renderRules(); }).catch(error => say(error.message, true));
+  renderRules();
+  app.clipboard?.styles().then(styles => { if (!root.isConnected) return; visibleStyles = styles; defaultStyle.qsRefresh(); renderRules(); }).catch(error => say(error.message, true));
   const switching = addPanel("switch", "切换");
   switching.append(element(doc, "p", { class: "qs-pref-desc", l10n: { text: "引导符与快捷键主键同步，仅用于文献检索条件。切换模式只匹配文字。" } }));
   for (const [mode, title, shortcut, marker] of [["tabs", "标签页", "tabsShortcut", "tabsPrefix"], ["outline", "大纲", "outlineShortcut", "outlinePrefix"], ["directories", "目录", "directoryShortcut", "directoryPrefix"]]) {
@@ -624,7 +655,7 @@ export function renderPreferences(win, app) {
     }
     catch (error) { localize(syncStatus, { text: app.sync?.status?.message || "连接检查失败" }); say(error.message, true); }
   } }), syncStatus);
-  connection.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "凭据保存在本机安全存储，留空保留已有凭据。配置同步包含快捷键、引导符、检索与外观；连接信息、全局快捷键和查询历史留在本机。" } }));
+  connection.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "凭据保存在本机安全存储，留空保留已有凭据。配置同步包含快捷键、引导符、检索、引用和外观；连接信息、全局快捷键和查询历史留在本机。" } }));
   const tools = element(doc, "div", { class: "qs-pref-actions" });
   for (const [text, handler] of [["导出配置", () => app.configFile(win, "export")], ["导入配置", () => app.configFile(win, "import")], ["恢复默认设置", () => app.prefs.reset()]]) {
     tools.append(element(doc, "button", { type: "button", l10n: { text }, onclick: async () => { try { await handler(); say("操作完成；重新进入此面板可查看更新后的值"); } catch (error) { say(error.message, true); } } }));

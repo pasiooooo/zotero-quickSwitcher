@@ -20,6 +20,7 @@ import { ClipboardService } from "./clipboard.mjs";
 import { GlobalHotkey, globalWindowBounds, windowLoad, keepGlobalWindowOnTop } from "./global-hotkey.mjs";
 import { installStyle } from "./dom.mjs";
 import { filterMatches } from "./filter-match.mjs";
+import { savedSearchLocations } from "./location-tree.mjs";
 import { t, localize, refreshTranslations } from "./i18n.mjs";
 
 class Application {
@@ -268,7 +269,7 @@ class Application {
     if (name.startsWith("dav") || name.startsWith("sync")) this.restartSync();
     if (name === "globalShortcut") this.restartHotkey();
     if (name === "clipboardSearch") this.clipboard.start();
-    if (["recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes", "clock", "deviceID"].includes(name)) return;
+    if (["recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes", "queryHistory", "clock", "deviceID"].includes(name)) return;
     if (name === "language") {
       this.search.metadataCache.clear();
       for (const win of Services.wm.getEnumerator(null)) refreshTranslations(win.document);
@@ -406,12 +407,8 @@ class Application {
           title: collection.name, path: location.path, pathSegments: location.pathSegments, pathKeys: location.pathKeys, win };
         rows.push(row); collectionRows.set(collection.key, row);
       }
-      for (const search of await Zotero.Searches.getAll(library.libraryID)) {
-        const parent = collectionRows.get(this.layout.get(library.key, search.key)?.parentCollectionKey);
-        const pathSegments = [...(parent?.pathSegments || [library.name]), search.name];
-        rows.push({ kind: "search", libraryID: search.libraryID, searchID: search.id, key: search.key, title: search.name,
-          path: pathSegments.join(" › "), pathSegments, pathKeys: [...(parent?.pathKeys || [library.key]), `search:${search.key}`], win });
-      }
+      const searches = await Zotero.Searches.getAll(library.libraryID);
+      for (const row of savedSearchLocations(searches, library, collectionRows, key => this.layout.get(library.key, key), win)) rows.push(row);
     }
     if (rows.some(row => row.kind === "feed")) rows.push({ kind: "feeds", libraryID: 0, key: "rss", title: "RSS", path: "RSS", pathSegments: ["RSS"], pathKeys: ["rss"], win });
     return rows.filter(row => words.every(word => filterMatches(`${row.title} ${row.path}`, word)));
@@ -437,7 +434,10 @@ class Application {
       const collection = await Zotero.Collections.getAsync(row.collectionID || Zotero.Collections.getIDFromLibraryAndKey(row.libraryID, row.key));
       if (!collection || collection.deleted) throw new Error(t("文件夹已删除或尚未同步"));
       parentKey = collection.parentID && (await Zotero.Collections.getAsync(collection.parentID))?.key;
-    } else if (row.kind === "search") parentKey = this.layout.get(libraryKey(row.libraryID), row.key)?.parentCollectionKey;
+    } else if (row.kind === "search") {
+      if (row.parentSearchKey) return { kind: "search", libraryID: row.libraryID, key: row.parentSearchKey, win: row.win };
+      parentKey = row.parentCollectionKey;
+    }
     return parentKey ? { kind: "collection", libraryID: row.libraryID, key: parentKey, win: row.win } : { kind: "library", libraryID: row.libraryID, win: row.win };
   }
   async directoryItems(row, limit) {
@@ -517,15 +517,10 @@ class Application {
       if (!cancelled && entry.reveal === reveal) timer = win.setTimeout(() => reveal.cancel().catch(error => this.logError(error)), 2200);
     } catch (error) { await reveal.cancel(); throw error; }
   }
-  openOrganizationPicker(search, win) {
+  openOrganizationPicker(search, win, tree) {
     const launcher = this.launcherFor(win); launcher.show("directories");
-    launcher.directoryChoice = async row => {
-      if (!["library", "collection"].includes(row.kind) || row.libraryID !== search.libraryID) throw new Error(t("请选择当前搜索所属文库的普通文件夹或文库根级"));
-      await this.layout.place(libraryKey(search.libraryID), search.key, { parentCollectionKey: row.kind === "collection" ? row.key : null,
-        anchorCollectionKey: null, anchorSide: "after", order: Date.now() });
-      return true;
-    };
-    localize(launcher.input, { placeholder: ["选择「{name}」所在文件夹…", { name: search.name }] });
+    launcher.directoryChoice = row => tree.organize(search, row);
+    localize(launcher.input, { placeholder: ["为「{name}」选择位置…", { name: search.name }] });
   }
   recordTabVisit(win) {
     const tab = win.Zotero_Tabs?._tabs.find(tab => tab.id === win.Zotero_Tabs.selectedID);

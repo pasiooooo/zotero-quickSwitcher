@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { LayoutStore, parseLayout } from "../src/layout.mjs";
+import { resolveSearchParents } from "../src/core.mjs";
 import { A, B, memoryStore, placement } from "./fixtures/layout.mjs";
 
 test("atomic layout writes, durable pending state, Lamport merge and newer resets", async () => {
@@ -47,4 +48,44 @@ test("native atomic layout saves retry file conflicts once per logical edit and 
   mode = "disk"; writes.length = 0;
   await assert.rejects(store.place("u", "AAAA2222", null), /disk full/u);
   assert.equal(writes.length, 1); assert.deepEqual(store.snapshot(), saved);
+});
+
+const searchPlacement = parentSearchKey => ({ ...placement(null), parentSearchKey });
+
+test("a nested search persists, merges beside legacy placements, and resets without a schema bump", async () => {
+  const a = await memoryStore(A), b = await memoryStore(B);
+  await a.store.place("u", "AAAA2222", searchPlacement("BBBB2222"));
+  await a.store.place("u", "BBBB2222", placement("CCCC2222"));
+  const parsed = parseLayout(await a.io.read());
+  assert.equal(parsed.schemaVersion, 1);
+  await b.store.merge(parsed.records);
+  const reopened = await new LayoutStore({ prefs: b.prefs, io: b.io }).init();
+  assert.deepEqual(reopened.get("u", "AAAA2222"), searchPlacement("BBBB2222"));
+  assert.deepEqual(reopened.get("u", "BBBB2222"), placement("CCCC2222"));
+  await reopened.place("u", "AAAA2222", null);
+  await a.store.merge(reopened.records);
+  assert.equal(a.store.get("u", "AAAA2222"), null);
+});
+
+test("local writes reject search cycles atomically; independently merged cycles still load", async () => {
+  const a = await memoryStore(A), b = await memoryStore(B);
+  await assert.rejects(a.store.place("u", "AAAA2222", searchPlacement("AAAA2222")));
+  await assert.rejects(a.store.placeMany("u", [["AAAA2222", searchPlacement("BBBB2222")], ["BBBB2222", searchPlacement("AAAA2222")]]));
+  assert.equal(await a.io.read(), null);
+  const results = await Promise.allSettled([
+    a.store.place("u", "AAAA2222", searchPlacement("BBBB2222")),
+    a.store.place("u", "BBBB2222", searchPlacement("AAAA2222")),
+  ]);
+  assert.deepEqual(results.map(result => result.status), ["fulfilled", "rejected"]);
+  assert.equal(a.store.clock, 1);
+  await b.store.place("u", "BBBB2222", searchPlacement("AAAA2222"));
+  await a.store.merge(b.store.records);
+  const reopened = await new LayoutStore({ prefs: a.prefs, io: a.io }).init();
+  assert.equal(reopened.error, undefined);
+  assert.equal(reopened.get("u", "AAAA2222").parentSearchKey, "BBBB2222");
+  assert.deepEqual(resolveSearchParents(["AAAA2222", "BBBB2222"], key => reopened.get("u", key)?.parentSearchKey),
+    new Map([["AAAA2222", null], ["BBBB2222", "AAAA2222"]]));
+  // Moving a search in another library with the same key does not inherit that cycle.
+  await reopened.place("g1", "BBBB2222", searchPlacement("AAAA2222"));
+  assert.equal(reopened.get("g1", "BBBB2222").parentSearchKey, "AAAA2222");
 });

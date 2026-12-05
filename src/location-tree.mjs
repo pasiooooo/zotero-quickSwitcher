@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { matchRanges } from "./core.mjs";
+import { matchRanges, resolveSearchParents } from "./core.mjs";
+
+export function savedSearchLocations(searches, library, collections, placementFor, win) {
+  const live = new Map(searches.filter(search => !search.deleted).map(search => [search.key, search]));
+  const placements = new Map(Array.from(live.keys(), key => [key, placementFor(key)]));
+  const parents = resolveSearchParents(live.keys(), key => placements.get(key)?.parentSearchKey), rows = new Map();
+  for (const search of live.values()) {
+    const chain = [];
+    let parent = search;
+    while (parent && !rows.has(parent.key)) { chain.push(parent); parent = live.get(parents.get(parent.key)); }
+    let location = parent ? rows.get(parent.key) : collections.get(placements.get(chain.at(-1).key)?.parentCollectionKey);
+    for (const query of chain.reverse()) {
+      const pathSegments = [...(location?.pathSegments || [library.name]), query.name], key = query.key;
+      const row = { kind: "search", libraryID: query.libraryID, searchID: query.id, key, title: query.name, win, path: pathSegments.join(" › "), pathSegments,
+        pathKeys: [...(location?.pathKeys || [library.key]), `search:${key}`], parentSearchKey: location?.kind === "search" ? location.key : null,
+        parentCollectionKey: location?.kind === "collection" ? location.key : null };
+      rows.set(key, row); location = row;
+    }
+  }
+  return Array.from(live.keys(), key => rows.get(key));
+}
 
 export function locationMatchRanges(node, spec) {
   const ranges = [];

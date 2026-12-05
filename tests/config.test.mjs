@@ -75,6 +75,25 @@ test("new devices first inherit existing remote configuration without generating
   assert.equal(b.config.clock, a.config.clock); assert.deepEqual(a.config.records, b.config.records);
   assert.ok(remote.calls.filter(call => call.method === "PUT").every(call => call.url.endsWith(A + ".json") || call.url.endsWith(B + ".json")));
 });
+
+test("WebDAV syncs the citation font without adding an unknown group to legacy records", async () => {
+  const remote = server(), a = await client(A), b = await client(B), sa = syncFor(a, remote), sb = syncFor(b, remote);
+  const font = "Times New Roman";
+  a.prefs.apply([["citationFont", font], ["citationStyle", "default-style"], ["globalShortcut", "Alt+Y"],
+    ["queryHistory", [{ text: "private search", bindings: [], scopes: [] }]]]);
+  await sa.sync();
+  const wire = JSON.parse(remote.files.get(configURL(A)));
+  assert.equal(wire.records.citationStyle.values.citationStyle, "default-style");
+  assert.doesNotMatch(JSON.stringify(wire), /private search|queryHistory|globalShortcut|davUsername/);
+  await sb.sync();
+  const restarted = await client(A, { citationFont: font }, a.saved());
+  assert.ok(!Object.hasOwn(wire.records, "citationFont"));
+  assert.equal(wire.citationRecords.citationFont.values.citationFont, font);
+  assert.equal(b.prefs.get("citationFont"), font);
+  assert.deepEqual(restarted.config.records.citationFont, a.config.records.citationFont);
+  b.prefs.set("citationFont", ""); await sb.sync(); await sa.sync(); assert.equal(a.prefs.get("citationFont"), "");
+  assert.throws(() => parseConfig(JSON.stringify({ ...wire, citationRecords: { theme: wire.records.theme } })), /无效/u);
+});
 test("offline edits merge independent settings and keep each shortcut/prefix group valid after same-clock conflicts", async () => {
   const remote = server(), a = await client(A), b = await client(B), sa = syncFor(a, remote), sb = syncFor(b, remote);
   await sa.sync(); await sb.sync();

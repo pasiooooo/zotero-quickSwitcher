@@ -84,7 +84,42 @@ export function validateLayoutRecord(record) {
   const p = record.placement;
   return p === null || !!(p && (p.parentCollectionKey === null || KEY.test(p.parentCollectionKey))
     && (p.anchorCollectionKey === null || KEY.test(p.anchorCollectionKey))
+    && (p.parentSearchKey == null || typeof p.parentSearchKey === "string" && KEY.test(p.parentSearchKey)
+      && p.parentCollectionKey === null && p.anchorCollectionKey === null)
     && ["before", "after"].includes(p.anchorSide) && Number.isFinite(p.order));
+}
+
+// A missing parent resolves to root. For each cycle, cut only the smallest key's
+// edge so clients render the same tree without rewriting their synced records.
+export function resolveSearchParents(keys, parentOf) {
+  const parents = new Map(Array.from(keys, key => [key, parentOf(key)]));
+  for (const [key, parent] of parents) if (!parents.has(parent)) parents.set(key, null);
+  const resolved = new Set();
+  for (const start of parents.keys()) {
+    const path = new Set();
+    let key = start;
+    while (key && !resolved.has(key) && !path.has(key)) {
+      path.add(key);
+      key = parents.get(key);
+    }
+    if (path.has(key)) {
+      let root = key;
+      for (let next = parents.get(key); next !== key; next = parents.get(next)) if (next < root) root = next;
+      parents.set(root, null);
+    }
+    for (const node of path) resolved.add(node);
+  }
+  return parents;
+}
+
+export function wouldCycleSearch(searchKey, parentKey, parentOf) {
+  const seen = new Set();
+  while (parentKey && !seen.has(parentKey)) {
+    if (parentKey === searchKey) return true;
+    seen.add(parentKey);
+    parentKey = parentOf(parentKey);
+  }
+  return false;
 }
 
 export function compareVersions(a, b) {

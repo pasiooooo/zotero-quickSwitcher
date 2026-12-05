@@ -26,6 +26,7 @@
 .qs-root [hidden]:not([hidden="false"]), .qs-prefs [hidden]:not([hidden="false"]), .qs-root[hidden]:not([hidden="false"]), .qs-native-details[hidden]:not([hidden="false"]) { display: none !important; }
 .qs-root { --qs-inset: clamp(12px, 5vh, 48px); position: fixed; inset: 0; z-index: 2147483000; display: flex; align-items: flex-start; justify-content: center; padding: var(--qs-inset) 16px; background: rgb(0 0 0 / 18%); }
 .qs-root.qs-global { --qs-inset: 0px; padding: 0; background: transparent; }
+.qs-root[data-qs-item-drag] { pointer-events: none; opacity: 0; }
 .qs-global .qs-dialog { width: 100%; min-width: 0; max-width: 100%; max-height: 100dvh; height: 100%; border-radius: 0; box-shadow: none; }
 .qs-root *, .qs-prefs * { box-sizing: border-box; }
 .qs-dialog { width: min(var(--qs-content-width, var(--qs-width, 62vw)), 100%); min-width: min(520px, var(--qs-width, 62vw), 100%); max-width: min(var(--qs-width, 62vw), 100%); max-height: min(var(--qs-height, 80vh), calc(100dvh - 2 * var(--qs-inset))); display: flex; flex-direction: column; background: var(--qs-bg); border: 1px solid var(--qs-border); border-radius: 10px; box-shadow: 0 8px 32px rgb(0 0 0 / 14%); overflow: hidden; container-type: inline-size; }
@@ -120,6 +121,7 @@
 .qs-tooltip { position: fixed; z-index: 2147483001; max-width: min(360px, calc(100vw - 20px)); padding: 6px 9px; border: 1px solid var(--qs-border); border-radius: 5px; background: var(--qs-bg); color: var(--qs-text); box-shadow: 0 2px 8px rgb(0 0 0 / 15%); font-size: 12px; line-height: 1.5; pointer-events: none; }
 .qs-copy-controls .qs-csl-menu { margin: 0; max-width: 180px; min-width: 90px; font-size: 12px; }
 .qs-result-main { cursor: pointer; }
+.qs-result-main[draggable="true"] { cursor: grab; }
 .qs-result-title, .qs-preview-title { display: flex; align-items: flex-start; gap: 7px; font-size: calc(var(--qs-font-size, 14px) + 1px); line-height: 1.5; font-weight: 500; min-width: 0; }
 .qs-title-text { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .qs-item-type-icon { width: 1.08em; height: 1.08em; flex: none; margin-top: .21em; object-fit: contain; }

@@ -352,7 +352,7 @@ export function removeLauncherFilter(value, filter, prefixes = DEFAULT_PREFIXES)
   return { value: prefix + text + (text ? " " : ""), caret: prefix.length + text.length + (text ? 1 : 0) };
 }
 
-export function migrateLauncherPrefixes(value, before, after) {
+export function migrateLauncherPrefixes(value, before, after, onEdit) {
   const query = parseLauncherInput(value, "items", -1, before), replacements = [...new Map((query.filters || []).map(filter => [filter.marker, after[filter.type]])).entries()];
   if (query.current) replacements.push([0, after.current]);
   else if (query.kind === "outline" && value.startsWith(before.outline)) replacements.push([0, after.outline]);
@@ -368,6 +368,9 @@ export function migrateLauncherPrefixes(value, before, after) {
     } else if (value[index] === '"') quoted = !quoted;
     else if (!quoted && value[index] === newTag && markerType(value, index, after) === "tag") replacements.push([index, "\\" + newTag]);
   }
-  for (const [index, marker] of replacements.sort((a, b) => b[0] - a[0])) value = value.slice(0, index) + marker + value.slice(index + 1);
+  for (const [index, marker] of replacements.sort((a, b) => b[0] - a[0])) {
+    onEdit?.(index, marker.length - 1);
+    value = value.slice(0, index) + marker + value.slice(index + 1);
+  }
   return value;
 }

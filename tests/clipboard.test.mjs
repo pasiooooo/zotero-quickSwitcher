@@ -6,7 +6,8 @@ import { ClipboardService, dropFilesBytes, referenceClipboardBytes } from "../sr
 
 function fixture() {
   const original = Object.fromEntries(["Zotero", "IOUtils", "ChromeWorker", "Cc", "Ci", "Services"].map(key => [key, globalThis[key]]));
-  const settings = { citationStyle: "", citationLocale: "", citationRules: [] }, native = { "export.quickCopy.setting": "bibliography=native", "export.quickCopy.locale": "en-US" };
+  const settings = { citationStyle: "", citationFont: "", citationLocale: "", citationRules: [] };
+  const native = { "export.quickCopy.setting": "bibliography=native", "export.quickCopy.locale": "en-US" };
   const items = new Map(), calls = [], engineCalls = [], styles = [{ styleID: "native", title: "Native" }, { styleID: "ppt", title: "Presentation" }, { styleID: "gb", title: "GB" }];
   const main = { Zotero_File_Interface: { copyItemsToClipboard(...args) { calls.push(args); } } };
   const win = { docShell: { treeOwner: { QueryInterface() { return { getInterface() { return { nativeHandle: "0x1234" }; } }; } } } };
@@ -132,6 +133,17 @@ test("non-Windows citation batches keep the native interface, reference deduplic
   } finally { f.restore(); }
 });
 
+test("single and multiple citations share the same CSL and ignore retired local settings", async () => {
+  const f = fixture(); try {
+    Zotero.isWin = false;
+    const one = f.regular(1), two = f.regular(2), app = { name: "powerpnt.exe" };
+    Object.assign(f.settings, { citationSingleStyle: "removed", citationMultiStyle: "gb", citationRules: [{ app: app.name, styleID: "ppt", locale: "zh-CN" }] });
+    await f.service.copy("citation", [{ itemID: 1 }], { app });
+    await f.service.copy("citation", [{ itemID: 1 }, { itemID: 2 }], { app });
+    assert.deepEqual(f.calls, [[[one], "ppt", "zh-CN", false, true], [[one, two], "ppt", "zh-CN", false, true]]);
+  } finally { f.restore(); }
+});
+
 test("invalid batches never touch the clipboard and native copy failures reject the entire write", async () => {
   const f = fixture(); try {
     Zotero.isWin = false;
@@ -168,6 +180,30 @@ test("reader-only reference copying uses HTML and text with one freed citeproc e
     f.engine.freed = false; Zotero.Cite.makeFormattedBibliographyOrCitationList = () => { throw new Error("render failed"); };
     await assert.rejects(f.service.copy("bibliography", [{ itemID: 1 }]), /render failed/u);
     assert.equal(f.engine.freed, true); assert.equal(f.clipboard.length, 1);
+  } finally { f.restore(); }
+});
+
+test("a Windows citation adds the chosen font to CF_HTML without changing CSL markup or plain text", async () => {
+  const f = fixture(); try {
+    f.regular(1); f.settings.citationFont = "Times New Roman";
+    const html = "(<i>Wáng</i>, <b>2024</b>)", text = "(Wáng, 2024)";
+    f.engine.previewCitationCluster = (_citation, _before, _after, format) => format === "html" ? html : text;
+    await f.service.copy("citation", [{ itemID: 1 }], { win: f.win });
+    const payload = f.workers[0].data;
+    assert.equal(referenceFragment(payload.htmlBytes).html, `<span style="font-family: 'Times New Roman';">${html}</span>`);
+    assert.equal(new TextDecoder("utf-16le").decode(payload.textBytes), text + "\0");
+  } finally { f.restore(); }
+});
+
+test("styled bibliography HTML uses an escaped font name even when the native interface is available", async () => {
+  const f = fixture(); try {
+    Zotero.isWin = false; Zotero.isMac = true; f.regular(1);
+    f.settings.citationFont = `O'Neil & "文献" <Sample>\\Pro`;
+    const html = '<div class="csl-entry"><i>中文</i></div>', text = "中文";
+    Zotero.Cite.makeFormattedBibliographyOrCitationList = (_engine, _items, format) => format === "html" ? html : text;
+    await f.service.copy("bibliography", [{ itemID: 1 }]);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.clipboard, [{ "text/html": `<div style="font-family: 'O\\'Neil &amp; &quot;文献&quot; &lt;Sample&gt;\\\\Pro';">${html}</div>`, "text/plain": text }]);
   } finally { f.restore(); }
 });
 

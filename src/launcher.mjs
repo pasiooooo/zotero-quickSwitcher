@@ -14,6 +14,7 @@ import { buildWosExpression, expressionText, localExpressionText } from "./wos-q
 import { parseCommandInput } from "./commands.mjs";
 import { t, localize } from "./i18n.mjs";
 import { queryEvidenceSpec } from "./search.mjs";
+import { QUERY_HISTORY_LIMIT } from "./prefs.mjs";
 
 const sameRef = (row, ref) => row.kind === ref.kind && row.libraryID === ref.libraryID && (row.kind === "library" || row.key === ref.key);
 const selectionKey = row => row.reader || (row.kind === "outline" ? `outline:${row.attachmentID}:${row.outlineKey}` : row.tabID ? `tab:${row.tabID}` : row.itemID ? `item:${row.itemID}` : `${row.kind}:${row.libraryID}:${row.key}`);
@@ -21,6 +22,9 @@ const sameResult = (a, b) => a && b && a.kind === b.kind && (a.kind === "outline
 const outlineState = branches => branches.map(({ children, win, ...row }) => [row, outlineState(children)]);
 const fieldPickers = ["years", "venues", "types", "tags"];
 const pickers = ["directories", "authors", ...fieldPickers];
+const HISTORY_SETTLE_MS = 800;
+const historyIdentity = ({ text, bindings, scopes, scope }) => JSON.stringify([text, bindings.map(([name, ref]) => [name, ref.kind, ref.key, ref.libraryID, ref.field, ref.attachmentID]), scopes,
+  scope && [scope.libraryID, scope.collectionKey, scope.searchKey]]);
 const screenRows = (pane, row) => Math.max(1, Math.ceil((pane?.clientHeight || 0) / (row?.getBoundingClientRect?.().height || 32)));
 function needsPage(pane, start = 0) {
   if (!(pane?.clientHeight > 0)) return false;
@@ -81,6 +85,7 @@ export class Launcher {
       if (guarded.value !== undefined) inputChanged(event); else this.schedule(0);
     });
     const inputChanged = event => {
+      this.historyBrowse = null;
       this.inputScopes.sync(this.input.value, editPrefixes());
       if (this.composing) { this.renderInputScopes(); return; }
       const paired = !this.switchMode && pairLauncherInput(this.input.value, this.input.selectionEnd, event.inputType, this.prefixes(), event.data ?? "");
@@ -151,6 +156,7 @@ export class Launcher {
     this.list = h(doc, "div", { class: "qs-results", id: "qs-results", role: "grid", l10n: { "aria-label": "检索结果" }, "aria-colcount": "3" });
     this.list.addEventListener("scroll", () => this.queueFill());
     this.list.addEventListener("wheel", event => this.scrollResults(event), { passive: false });
+    this.list.addEventListener("click", event => this.selectResultByClick(event), true);
     this.preview = h(doc, "aside", { class: "qs-preview", hidden: true, l10n: { "aria-label": "文献与匹配详情" } });
     this.preview.addEventListener("scroll", () => this.queueFill());
     this.body = h(doc, "div", { class: "qs-body" }, [this.list, this.preview]);
@@ -160,7 +166,7 @@ export class Launcher {
     footnote.append(this.hint);
     this.showAll = button("all", "在 Zotero 显示全部结果", () => this.applyAll());
     this.save = button("save", "保存搜索", () => this.saveCurrentSearch());
-    this.selectionCount = h(doc, "span", { class: "qs-selection-count" });
+    this.selectionCount = h(doc, "span", { class: "qs-selection-count", l10n: { title: "Ctrl/Cmd+点击切换选择；Shift+点击连选。也可用 Ctrl/Cmd+空格或 Shift+↑/↓。" } });
     this.selectAllButton = button("selectAll", "全选结果", () => this.toggleAllResults());
     this.selectAllButton.setAttribute("aria-pressed", "false");
     this.selectionBar = h(doc, "div", { class: "qs-selection-bar", hidden: true }, [this.selectionCount, this.selectAllButton]);
@@ -188,6 +194,7 @@ export class Launcher {
     this.root.addEventListener("focusout", () => { this.tooltip.hidden = true; });
     this.root.addEventListener("pointerdown", () => { this.tooltip.hidden = true; });
     this.root.addEventListener("pointerdown", event => { if (event.target === this.root) this.hide(); });
+    this.root.addEventListener("dragend", () => this.endItemDrag());
     this.root.addEventListener("keydown", event => this.keydown(event));
     if (this.win.ResizeObserver) {
       this.viewportObserver = new this.win.ResizeObserver(() => this.queueFill());
@@ -196,7 +203,7 @@ export class Launcher {
     this.onResize = () => { this.resizeToContent(); this.renderInputScopes(); this.queueAdvancedHeight(); this.queueFill(); };
     this.win.addEventListener("resize", this.onResize);
     this.onFocusIn = event => {
-      if (!this.isOpen || this.allowOutsideFocus || this.root.contains(event.target) || event.target.closest?.("menupopup,panel") || !this.doc.hasFocus()) return;
+      if (!this.isOpen || this.itemDrag || this.allowOutsideFocus || this.root.contains(event.target) || event.target.closest?.("menupopup,panel") || !this.doc.hasFocus()) return;
       if ([...this.root.querySelectorAll("menupopup,panel")].some(popup => ["showing", "open"].includes(popup.state))) return;
       (this.advanced.hidden ? this.input : this.widget?.querySelector("input,textarea,menulist") || this.input).focus();
     };
@@ -235,6 +242,8 @@ export class Launcher {
       this.input.value = clipboard || (this.app.prefs.get("restoreQuery") ? this.app.prefs.get("lastQuery") || "" : "");
       this.inputScopes.reset(this.input.value, !clipboard && this.app.prefs.get("restoreQuery") ? this.app.prefs.get("lastQueryScopes") || [] : []);
       this.filterBindings = new Map(!clipboard && this.app.prefs.get("restoreQuery") ? this.app.prefs.get("lastQueryBindings") || [] : []);
+      this.historyBrowse = null;
+      this.historyScope = !clipboard && this.input.value ? this.queryHistoryEntries().find(entry => entry.text === this.input.value)?.scope : null;
       this.directoryChoice = null; this.context = this.app.context(this.win);
       this.outlineContext = null;
       this.outlineTree = [];
@@ -275,14 +284,15 @@ export class Launcher {
     if (this.collectionPicker) this.finishCollectionPicker(null, false);
     this.stopAdvancedHeight();
     if (!this.isOpen) return;
+    this.win.clearTimeout(this.historyTimer); this.endItemDrag(false);
     try { if (!this.switchMode && !this.clipboardDraft) {
-      this.app.prefs.set("lastQuery", this.input.value);
-      this.inputScopes?.sync(this.input.value, this.prefixes());
-      this.app.prefs.set("lastQueryScopes", this.inputScopes?.records || []);
-      const filters = parseLauncherInput(this.input.value, "items", -1, this.prefixes()).filters || [];
-      const bindings = [...new Map(filters.map(filter => `${filter.type}:${filter.value}`).filter(key => this.filterBindings.has(key)).map(key => [key, this.filterBindings.get(key)]))];
-      this.app.prefs.set("lastQueryBindings", bindings.slice(0, 64));
+      const snapshot = this.querySnapshot();
+      if (this.ready && this.canBrowseHistory()) this.rememberQuery(snapshot);
+      this.app.prefs.set("lastQuery", snapshot.text);
+      this.app.prefs.set("lastQueryScopes", snapshot.scopes);
+      this.app.prefs.set("lastQueryBindings", snapshot.bindings);
     } } catch (error) { this.app.logError(error); }
+    this.historyBrowse = this.historyScope = null;
     this.finishClipboardDraft();
     this.isOpen = false; this.root.hidden = true; this.revision++; this.ready = false; this.disposePDF();
     this.cancelPickerPreview();
@@ -299,6 +309,60 @@ export class Launcher {
     if (restoreFocus && this.originalFocus?.isConnected) this.originalFocus.focus();
     if (!keepWindow && !keepCommands) this.onHide?.();
   }
+  currentDirectoryContext() { return this.historyScope || this.app.directoryContext?.(this.win) || this.app.plainContext(this.win); }
+  canBrowseHistory() { return !this.switchMode && this.mode === "items" && !this.advancedSpec && !this.input.readOnly; }
+  querySnapshot() {
+    const text = this.input.value, prefixes = this.prefixes(), query = parseLauncherInput(text, "items", -1, prefixes);
+    this.inputScopes?.sync(text, prefixes);
+    const keys = new Set((query.filters || []).map(filter => `${filter.type}:${filter.value}`));
+    const bindings = [...this.filterBindings].filter(([key]) => keys.has(key)).slice(0, 64);
+    const context = query.current && this.currentDirectoryContext();
+    const scope = context?.libraryID ? Object.fromEntries(["libraryID", "libraryName", "collectionKey", "collectionName", "searchKey", "searchName"].filter(key => context[key] != null).map(key => [key, context[key]])) : null;
+    return { text, scopes: this.inputScopes?.records.slice(0, 64) || [], bindings, ...(scope ? { scope } : {}) };
+  }
+  queryHistoryEntries() {
+    const prefs = this.app.prefs, entries = prefs.get("queryHistory") || [];
+    if (entries.length) return entries;
+    const text = prefs.get("lastQuery");
+    return text?.trim() && text.length <= 2048 && parseLauncherInput(text, "items", -1, this.prefixes()).complete !== false
+      ? [{ text, scopes: prefs.get("lastQueryScopes") || [], bindings: prefs.get("lastQueryBindings") || [] }] : [];
+  }
+  rememberQuery(entry = this.querySnapshot()) {
+    if (!entry.text.trim() || parseLauncherInput(entry.text, "items", -1, this.prefixes()).complete === false) return;
+    const previous = this.queryHistoryEntries(), identity = historyIdentity(entry);
+    if (previous.length && historyIdentity(previous[0]) === identity && this.app.prefs.get("queryHistory")?.length) return;
+    this.app.prefs.set("queryHistory", [entry, ...previous.filter(value => historyIdentity(value) !== identity)].slice(0, QUERY_HISTORY_LIMIT));
+  }
+  queueQueryHistory(revision) {
+    if (!this.win?.setTimeout || !this.canBrowseHistory() || this.historyBrowse || this.clipboardDraft || !this.input.value.trim()) return;
+    this.win.clearTimeout?.(this.historyTimer);
+    this.historyTimer = this.win.setTimeout(() => {
+      if (!this.isOpen || !this.ready || revision !== this.revision || this.historyBrowse || this.clipboardDraft || this.composing || !this.canBrowseHistory()) return;
+      try { this.rememberQuery(); } catch (error) { this.app.logError(error); }
+    }, HISTORY_SETTLE_MS);
+  }
+  stepQueryHistory(event) {
+    if (event.target !== this.input || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !["ArrowUp", "ArrowDown"].includes(event.key) || !this.canBrowseHistory()) return false;
+    const older = event.key === "ArrowUp";
+    let browse = this.historyBrowse;
+    if (!browse) {
+      if (!older || this.selected > 0) return false;
+      const draft = this.querySnapshot(), identity = historyIdentity(draft);
+      const entries = this.queryHistoryEntries().filter(entry => historyIdentity(entry) !== identity);
+      if (!entries.length) return false;
+      browse = this.historyBrowse = { entries, draft, selection: [this.input.selectionStart, this.input.selectionEnd, this.input.selectionDirection], index: -1 };
+    }
+    const index = browse.index + (older ? 1 : -1);
+    if (index >= browse.entries.length) return true;
+    const entry = index < 0 ? browse.draft : browse.entries[index];
+    browse.index = index; browse.text = entry.text; this.input.value = entry.text;
+    this.inputMode = "items"; this.directoryChoice = null; this.historyScope = entry.scope ?? null;
+    this.inputScopes?.reset(entry.text, entry.scopes); this.filterBindings = new Map(entry.bindings);
+    const caret = parseLauncherInput(entry.text, "items", entry.text.length, this.prefixes()).activeFilter ? 0 : entry.text.length;
+    this.input.setSelectionRange(...(index < 0 ? browse.selection : [caret, caret]));
+    if (index < 0) this.historyBrowse = null;
+    this.clearSelection(); this.schedule(0); return true;
+  }
   frame() { return { width: this.win.innerWidth, height: this.win.innerHeight }; }
   finishClipboardDraft(keep = false) {
     if (!this.clipboardDraft) return;
@@ -313,6 +377,7 @@ export class Launcher {
     const next = this.readPrefixes();
     if (JSON.stringify(next) === JSON.stringify(this.queryPrefixes)) return;
     const selection = [this.input.selectionStart, this.input.selectionEnd];
+    this.historyBrowse = null;
     if (this.queryPrefixes && !this.switchMode && this.inputMode !== "tabs") this.input.value = migrateLauncherPrefixes(this.input.value, this.queryPrefixes, next);
     this.queryPrefixes = next;
     this.inputScopes?.sync(this.input.value, next); this.input.setSelectionRange(...selection);
@@ -328,6 +393,7 @@ export class Launcher {
     if (this.switchMode) { this.renderInputScopes({}); return parseSwitchInput(this.input.value, this.switchMode); }
     this.inputScopes?.sync(this.input.value, this.prefixes());
     let query = parseLauncherInput(this.input.value, this.inputMode, this.input.selectionEnd ?? this.input.value.length, this.prefixes());
+    if (!query.current) this.historyScope = null;
     if (query.scopedOutline && this.inputMode === "outline") {
       this.inputMode = "items"; query = parseLauncherInput(this.input.value, "items", this.input.selectionEnd ?? this.input.value.length, this.prefixes());
     }
@@ -437,7 +503,7 @@ export class Launcher {
   spec() {
     if (this.switchMode) return this.app.makeSpec(this.win, { text: this.input.value, rawText: this.input.value, fields: [], sources: { notes: false, annotations: false, fulltext: false }, scope: { type: "library", libraryID: this.context.libraryID } });
     if (this.advancedSpec) return { ...this.advancedSpec, nativeConditions: this.nativeConditions };
-    const query = this.query(), context = query.current ? this.app.directoryContext?.(this.win) || this.app.plainContext(this.win) : this.context;
+    const query = this.query(), context = query.current ? this.currentDirectoryContext() : this.context;
     const filters = (query.filters || []).map(({ type, value, negated, join, quoted }) => ({ type, value, negated, join, ...(quoted ? { quoted: true } : {}),
       ...(this.filterBindings.has(`${type}:${value}`) ? { ref: this.filterBindings.get(`${type}:${value}`) } : {}) }));
     const libraries = [...new Set(filters.filter(filter => filter.type === "directory" && filter.ref && !filter.negated && filter.ref.libraryID > 0).map(filter => filter.ref.libraryID))];
@@ -475,7 +541,7 @@ export class Launcher {
     if (this.collectionBackButton) this.collectionBackButton.hidden = !this.collectionPicker;
     this.scopeChip.hidden = !query.current || !!this.switchMode;
     if (query.current) {
-      const context = this.app.directoryContext?.(this.win) || this.app.plainContext(this.win), title = context.collectionName || context.searchName || context.libraryName;
+      const context = this.currentDirectoryContext(), title = context.collectionName || context.searchName || context.libraryName;
       this.scopeChip.replaceChildren(icon(this.doc, "folder"), h(this.doc, "span", { text: title }), icon(this.doc, "back"));
       this.scopeChip.title = [context.libraryName, context.collectionName || context.searchName].filter(Boolean).join(" › ") || title;
       this.scopeChip.setAttribute("aria-label", t("移除当前目录范围：{title}", { title }));
@@ -504,6 +570,7 @@ export class Launcher {
     const actions = this.enterActions(), keys = { enter: "Enter", ctrl: globalThis.Zotero?.isMac ? "Cmd+Enter" : "Ctrl+Enter", shift: "Shift+Enter", alt: "Alt+Enter" };
     this.hint.textContent = this.collectionPicker ? t("Enter 加入目录 · {shortcut} 新建目录 · Esc 返回检索", { shortcut: keys.ctrl }) : actions ? [...Object.keys(keys).filter(key => actions[key]).map(key => `${keys[key]} ${t(enterNames[actions[key]])}`), ...(this.switchMode ? [] : [t("Tab 跳出条件")])].join(" · ")
       : this.switchMode === "commands" ? t("@ 来源 · Enter 执行 · Tab 跳出来源") : t("Enter 选定 · Tab 跳出条件");
+    if (this.canBrowseHistory()) this.hint.textContent += ` · ${t("↑/↓ 搜索历史")} · ${t("Alt+↑/↓ 选结果")}`;
     this.renderFilterSummary(query);
     return query;
   }
@@ -721,6 +788,8 @@ export class Launcher {
   }
   schedule(delay = 90, refresh = false) {
     if (!this.isOpen || this.composing) return;
+    if (this.itemDrag) { this.itemDrag.refresh = true; return; }
+    if (this.historyBrowse && this.input.value !== this.historyBrowse.text) this.historyBrowse = null;
     const query = this.updateMode();
     this.app.outline?.cancel(this);
     this.revision++;
@@ -841,6 +910,7 @@ export class Launcher {
         result.results = result.all.slice(0, this.pickerVisible);
       }
       const previous = signature === this.resultSignature ? this.rows[this.selected] : null, displayedRows = this.rows, displayedSelection = this.selected, scroll = this.list.scrollTop;
+      const anchorRow = signature === this.resultSignature && this.rows[this.selectionAnchor];
       if (signature !== this.resultSignature) { this.picked?.clear(); this.selectionAnchor = null; this.pageStart = this.list.scrollTop = 0; }
       this.itemIDs = result.itemIDs || result.results.map(row => row.itemID).filter(Boolean);
       this.recentItemIDs = !this.switchMode && query.kind === "recent" && !this.nativeConditions && this.advanced.hidden ? this.itemIDs : null;
@@ -865,7 +935,10 @@ export class Launcher {
       } else { this.rows = displayedRows; this.selected = displayedSelection; }
       this.list.classList.remove("pending");
       if (preferred && !previous && ["directories", "outline"].includes(this.switchMode)) this.select(this.selected, true, false);
-      if (this.selectionAnchor == null) this.selectionAnchor = this.selected;
+      if (this.selectionAnchor != null) {
+        const anchor = anchorRow ? this.rows.findIndex(row => !row.contextOnly && sameResult(row, anchorRow)) : -1;
+        this.selectionAnchor = anchor < 0 ? null : anchor;
+      }
       const label = query.mode === "outline" ? t(this.outlineContext.type === "pdf" ? "当前 PDF 大纲" : "全局 PDF 大纲") : query.mode === "tabs" ? t("标签页") : pickers.includes(query.mode) ? t(query.activeFilter ? filterTypes[query.activeFilter.type].name : "目录") : query.kind === "recent" && this.advanced.hidden ? t("最近阅读") : query.kind === "fulltext" ? t("全部字段") : query.current ? t("当前目录") : spec.scope.type === "all" ? t("所有文库") : Zotero.Libraries.get(spec.scope.libraryID)?.name || this.context.libraryName;
       this.countLabel = this.switchMode === "commands" ? t("命令") : label;
       this.message(`${this.countLabel} · ${result.total}${result.total > this.rows.length ? ` / ${this.rows.length}` : ""}`);
@@ -877,6 +950,7 @@ export class Launcher {
       this.save.disabled = spec.scope.type === "all";
       this.save.title = t(this.save.disabled ? "切换到单一文库后保存" : query.scopedOutline || query.scopedTabs ? "保存动态条件（需插件）" : "保存当前搜索");
       this.queueFill();
+      this.queueQueryHistory(revision);
     } catch (error) {
       if (revision === this.revision && this.isOpen) { this.rows = []; this.ready = false; this.list.replaceChildren(); this.rowNodes = []; this.list.classList.remove("pending"); this.clearPreview(); this.message(error.message || "检索失败", true); }
     } finally {
@@ -929,7 +1003,7 @@ export class Launcher {
               count.textContent = String(value); count.title = t(row.kind === "collection" && this.app.prefs.get("recursive") ? "{count} 条，包含子目录并去重" : "{count} 条", { count: value });
               count.setAttribute("aria-label", count.title);
             }).catch(error => { if (revision === this.revision) { count.textContent = "?"; count.title = error.message; } });
-            node.append(main); node.addEventListener("pointermove", event => { if ((event.movementX || event.movementY) && this.selected !== index) this.select(index, false); });
+            node.append(main); node.addEventListener("pointermove", event => this.hoverResult(event, index));
             this.rowNodes[index] = node; saved.group.append(node);
           }
           if (branch.children.size) {
@@ -981,6 +1055,9 @@ export class Launcher {
       const row = this.rows[index];
       const node = h(doc, "div", { class: "qs-result", role: "row", "aria-selected": String(index === this.selected), "data-index": index });
       const main = h(doc, "div", { class: "qs-result-main", role: "gridcell", id: `qs-option-${index}`, tabindex: -1, onclick: event => this.clickResult(event, index) });
+      if (!this.switchMode && this.mode === "items" && row.itemID) {
+        main.setAttribute("draggable", "true"); main.addEventListener("dragstart", event => this.startItemDrag(event, row));
+      }
       const title = h(doc, "div", { class: "qs-result-title" });
       const titleText = h(doc, "span", { class: "qs-title-text", title: row.title });
       const titleRanges = row.evidence?.filter(e => e.field === "title").flatMap(e => e.ranges) || [];
@@ -1002,7 +1079,7 @@ export class Launcher {
       const reason = row.evidence?.find(e => !["title", "creator", "date", "publicationTitle", "publisher"].includes(e.field)) || row.evidence?.find(e => e.field === "creator");
       if (reason) evidence.append(evidenceNode(doc, reason));
       node.append(main, locations, evidence); this.rowNodes[index] = node;
-      node.addEventListener("pointermove", event => { if ((event.movementX || event.movementY) && this.selected !== index) this.select(index, false); }); this.list.append(node);
+      node.addEventListener("pointermove", event => this.hoverResult(event, index)); this.list.append(node);
       if (row.itemID && this.mode === "items" && (spec.text.trim() || spec.nativeConditions?.length || spec.filters?.length)) {
         Zotero.Items.getAsync(row.itemID).then(item => this.app.search.evidenceForItem(item, spec)).then(entries => {
           if (!this.isOpen || revision !== this.revision || !node.isConnected) return;
@@ -1080,7 +1157,7 @@ export class Launcher {
         appendMarked(title, row.title, terms.flatMap(term => matchRanges(row.title, term))); main.append(title);
         if (Number.isSafeInteger(row.pageIndex)) main.append(h(doc, "span", { class: "qs-outline-page", text: t("第 {page} 页", { page: row.pageIndex + 1 }) }));
         node.append(main);
-        if (!row.contextOnly) node.addEventListener("pointermove", event => { if ((event.movementX || event.movementY) && this.selected !== index) this.select(index, false); });
+        if (!row.contextOnly) node.addEventListener("pointermove", event => this.hoverResult(event, index));
         this.rowNodes[index] = group; group.append(node);
         if (branch.children.length) { const children = h(doc, "div", { class: "qs-outline-children", role: "group" }); append(children, branch.children, level + 1); group.append(children); }
         parent.append(group);
@@ -1202,7 +1279,11 @@ export class Launcher {
       let checkbox = cell?.querySelector?.(":scope > .qs-result-check");
       if (this.canSelectMany() && !this.rows[index]?.contextOnly && cell && !checkbox) {
         checkbox = h(this.doc, "input", { class: "qs-result-check", type: "checkbox", l10n: { "aria-label": "选择条目", title: "选择条目；Shift 选择范围" } });
-        checkbox.addEventListener("click", event => { event.stopPropagation(); if (event.shiftKey) this.selectRange(index); else this.toggleSelection(index); });
+        checkbox.addEventListener("click", event => {
+          event.stopPropagation();
+          if (!this.canSelectResult(index)) { event.preventDefault(); return; }
+          if (event.shiftKey) this.selectRange(index, event.ctrlKey || event.metaKey); else this.toggleSelection(index);
+        });
         cell.append(checkbox);
       }
       if (checkbox) { checkbox.hidden = !this.canSelectMany(); checkbox.checked = !!chosen; }
@@ -1223,19 +1304,20 @@ export class Launcher {
     }
   }
   clearSelection() { this.picked?.clear(); this.selectionAnchor = this.selected; this.selectionRevision = (this.selectionRevision || 0) + 1; this.updateSelection(); }
+  canSelectResult(index) { return this.ready && !this.composing && this.canSelectMany() && !!this.rows[index] && !this.rows[index].contextOnly; }
   toggleSelection(index = this.selected) {
-    if (!this.canSelectMany() || !this.rows[index] || this.rows[index].contextOnly) return;
+    if (!this.canSelectResult(index)) return;
     this.selectionRevision = (this.selectionRevision || 0) + 1;
     this.picked ||= new Map(); const row = this.rows[index], key = selectionKey(row);
     if (this.picked.has(key)) this.picked.delete(key); else this.picked.set(key, row);
     this.selectionAnchor = index; this.select(index, false, true, 0);
   }
-  selectRange(index) {
-    if (!this.canSelectMany()) return;
+  selectRange(index, additive = false) {
+    if (!this.canSelectResult(index)) return;
     this.selectionRevision = (this.selectionRevision || 0) + 1;
     this.picked ||= new Map(); const anchor = this.selectionAnchor ?? this.selected;
     this.selectionAnchor = anchor;
-    this.picked.clear();
+    if (!additive) this.picked.clear();
     for (let cursor = Math.min(anchor, index); cursor <= Math.max(anchor, index); cursor++) {
       const row = this.rows[cursor]; if (row && !row.contextOnly) this.picked.set(selectionKey(row), row);
     }
@@ -1259,12 +1341,61 @@ export class Launcher {
     return !!keys.size && this.picked.size === keys.size && [...keys].every(key => this.picked.has(key));
   }
   toggleAllResults() { if (this.allResultsSelected()) this.clearSelection(); else this.selectAllResults(); }
+  hoverResult(event, index) {
+    if (!(event.movementX || event.movementY) || this.selected === index) return;
+    // Pointer hover moves the preview, not the starting point of a subsequent Shift-click.
+    if (this.selectionAnchor == null && this.canSelectResult(this.selected)) this.selectionAnchor = this.selected;
+    this.select(index, false);
+  }
+  selectResultByClick(event) {
+    const toggle = event.ctrlKey || event.metaKey;
+    if (event.defaultPrevented || (event.button ?? 0) !== 0 || event.detail === 0 || event.altKey || !(toggle || event.shiftKey) || !this.canSelectMany()) return false;
+    const target = event.target, node = target.closest?.("[data-index]");
+    if (!node || target.closest?.(".qs-result-check") || !event.shiftKey && target.closest?.("button.qs-location-name")) return false;
+    const index = Number(node.getAttribute("data-index"));
+    if (this.rowNodes?.[index] !== node) return false;
+    event.preventDefault(); event.stopPropagation();
+    if (event.shiftKey) this.selectRange(index, toggle); else this.toggleSelection(index);
+    return true;
+  }
   clickResult(event, index) {
-    if (this.canSelectMany() && (event.ctrlKey || event.metaKey)) { event.preventDefault(); this.toggleSelection(index); return; }
-    if (this.canSelectMany() && event.shiftKey) { event.preventDefault(); this.selectRange(index); return; }
+    if (event.defaultPrevented || (event.button ?? 0) !== 0) return;
     this.clearSelection(); this.selectionAnchor = index; this.select(index); this.activate();
   }
   chosenRows() { return this.picked?.size ? [...this.picked.values()] : this.rows[this.selected] ? [this.rows[this.selected]] : []; }
+  startItemDrag(event, row) {
+    const zotero = globalThis.Zotero, native = zotero?.Utilities?.Internal;
+    if (!this.isOpen || !this.ready || this.switchMode || this.mode !== "items" || !this.rows.includes(row) || !event.dataTransfer || !native?.onDragItems || !zotero.DragDrop) {
+      event.preventDefault(); return false;
+    }
+    this.endItemDrag(false);
+    try {
+      const chosen = this.picked?.has(selectionKey(row)) ? [...this.picked.values()] : [row];
+      const selectedIDs = new Set(chosen.map(row => row.itemID).filter(id => Number.isSafeInteger(id) && id > 0));
+      const ids = [...(this.itemIDs || []).filter(id => selectedIDs.delete(id)), ...selectedIDs];
+      const items = ids.length ? zotero.Items.get(ids).filter(item => item && !item.deleted) : [];
+      if (!items.length) { event.preventDefault(); return false; }
+      const scope = this.currentSpec?.scope, view = this.app.mainWindowFor?.(this.win)?.ZoteroPane?.collectionsView;
+      const collection = scope?.type === "collection" && zotero.Collections.getByLibraryAndKey(scope.libraryID, scope.collectionKey);
+      const fromCollection = collection && !collection.deleted && items.every(item => item.libraryID === scope.libraryID && item.inCollection?.(collection.id));
+      // Native moves remove membership from the source collection. An unscoped or mixed selection is copy-only, like a saved search.
+      const source = new zotero.CollectionTreeRow(view, fromCollection ? "collection" : "search", fromCollection ? collection : { id: 0, libraryID: items[0].libraryID }, 0);
+      zotero.DragDrop.currentDragSource = source; this.itemDrag = { source, native: zotero.DragDrop };
+      native.onDragItems(event, items.map(item => item.id));
+      this.root.setAttribute("data-qs-item-drag", "true");
+      return true;
+    } catch (error) {
+      event.preventDefault(); this.endItemDrag(false); this.app.logError?.(error); this.notify("无法拖动所选条目", true); return false;
+    }
+  }
+  endItemDrag(refresh = true) {
+    const drag = this.itemDrag;
+    if (!drag) return;
+    this.itemDrag = null;
+    if (drag.native.currentDragSource === drag.source) drag.native.currentDragSource = null;
+    this.root.removeAttribute("data-qs-item-drag");
+    if (refresh && drag.refresh) this.schedule(0);
+  }
   actionCurrent({ navigate = false } = {}) {
     const spec = this.spec();
     // A locate action changes the live sidebar; keep its original current-directory scope.
@@ -1390,7 +1521,7 @@ export class Launcher {
       if (!this.isOpen || revision !== this.revision || move !== this.navigationRevision || !sameResult(this.rows[this.selected], row)) return;
     }
     const next = this.navigationIndex(offset);
-    if (extend && this.canSelectMany()) this.selectRange(next);
+    if (extend && this.canSelectMany()) this.selectRange(next, keep);
     else {
       if (!keep) { if (this.picked?.size) this.clearSelection(); this.selectionAnchor = next; }
       if (next !== this.selected) this.select(next);
@@ -1804,6 +1935,7 @@ export class Launcher {
     if (this.clipboardDraft && event.target === this.input) {
       const accept = event.key === "Enter" || event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey;
       this.finishClipboardDraft(accept);
+      if (!accept && this.stepQueryHistory(event)) { event.preventDefault(); return; }
       if (event.key !== "Enter") {
         this.schedule(0);
         if (accept || ["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) { event.preventDefault(); return; }
@@ -1851,6 +1983,7 @@ export class Launcher {
     }
     if (event.target.closest?.(".qs-advanced")) return;
     if (event.target !== this.input && (event.target.closest?.("button") || !event.target.closest?.(".qs-result-main,.qs-outline-branch"))) return;
+    if (this.stepQueryHistory(event)) { event.preventDefault(); return; }
     if (event.key === "Backspace" && event.target === this.input && !this.switchMode && this.inputMode === "tabs" && !this.input.value) { event.preventDefault(); this.setMode("items"); }
     else if (["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key)) {
       event.preventDefault();

@@ -5,6 +5,8 @@ import { CONFIG_GROUPS, migrateInputGroup, validatePreference, linkModePrefixes 
 import { profileJSONStore } from "./layout.mjs";
 
 export const MAX_CONFIG_BYTES = 256 * 1024;
+// Older clients ignore this optional top-level extension, but reject unknown groups in records.
+const citationGroups = new Set(["citationFont"]);
 function mergeRecords(...maps) {
   const merged = {}; let needsTag = false;
   for (const records of maps) {
@@ -30,7 +32,9 @@ export function parseConfig(text) {
   if (new TextEncoder().encode(text).length > MAX_CONFIG_BYTES) throw new Error(t("配置文件超过 256 KB"));
   const value = JSON.parse(text);
   if (value?.schemaVersion !== 1 || !UUID.test(value.deviceID) || !Number.isSafeInteger(value.clock) || value.clock < 0) throw new Error(t("同步配置格式或版本不支持"));
-  const records = mergeRecords(value.records);
+  const citations = Object.hasOwn(value, "citationRecords") ? value.citationRecords : {};
+  if (!citations || typeof citations !== "object" || Array.isArray(citations) || Object.keys(citations).some(group => !citationGroups.has(group))) throw new Error(t("同步配置记录无效"));
+  const records = mergeRecords(value.records, citations);
   if (Object.values(records).some(record => record.version.clock > value.clock)) throw new Error(t("同步配置逻辑版本无效"));
   return { schemaVersion: 1, deviceID: value.deviceID, clock: value.clock, records, dirty: !!value.dirty };
 }
@@ -54,7 +58,11 @@ export class ConfigStore {
     } catch (error) { await this.io.backup?.(); this.error = error.message; }
     return this;
   }
-  snapshot() { return { schemaVersion: 1, deviceID: this.deviceID, clock: this.clock, records: structuredClone(this.records), dirty: this.dirty }; }
+  snapshot({ records = this.records, clock = this.clock, dirty = this.dirty } = {}) {
+    const base = {}, citations = {};
+    for (const [group, record] of Object.entries(records)) (citationGroups.has(group) ? citations : base)[group] = structuredClone(record);
+    return { schemaVersion: 1, deviceID: this.deviceID, clock, records: base, ...(Object.keys(citations).length ? { citationRecords: citations } : {}), dirty };
+  }
   transact(operation) { this.work = this.work.catch(() => {}).then(operation); return this.work; }
   changed(entries) {
     if (this.applying || !this.prefs.get("syncSettings")) return Promise.resolve();
@@ -79,7 +87,7 @@ export class ConfigStore {
       const clock = this.clock + 1;
       if (!Number.isSafeInteger(clock)) throw new Error(t("同步配置逻辑版本无效"));
       const records = mergeRecords(this.records, Object.fromEntries(changes.map(([group, values]) => [group, { values, version: { clock, deviceID: this.deviceID } }])));
-      await this.io.write(JSON.stringify({ ...this.snapshot(), records, clock, dirty: true }));
+      await this.io.write(JSON.stringify(this.snapshot({ records, clock, dirty: true })));
       this.records = records; this.clock = clock; this.dirty = true;
       for (const [group, values] of changes) if (this.pending.get(group) === values) this.pending.delete(group);
       this.onChange(); return true;
@@ -104,7 +112,7 @@ export class ConfigStore {
       this.prefs.validate(entries);
       const clock = Math.max(this.clock, ...Object.values(merged).map(record => record.version.clock));
       const previous = this.snapshot();
-      await this.io.write(JSON.stringify({ ...previous, records: merged, clock, dirty: true }));
+      await this.io.write(JSON.stringify(this.snapshot({ records: merged, clock, dirty: true })));
       if (!isCurrent()) { await this.io.write(JSON.stringify(previous)); return false; }
       this.applying = true;
       // A local edit made during disk IO takes priority until its queued version is saved.
