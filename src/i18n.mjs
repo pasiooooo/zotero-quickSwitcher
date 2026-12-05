@@ -7,7 +7,7 @@ export const english = Object.freeze({
   "剪贴板建议：Enter 或空格确认，其他按键清除": "Clipboard suggestion: Enter or Space accepts it; other keys discard it",
   "切换高级搜索": "Toggle advanced search", "收起高级搜索": "Hide advanced search", "显示高级搜索": "Show advanced search",
   "选择条目": "Select item", "选择条目；Shift 选择范围": "Select item; Shift selects a range", "CSL：{style}": "CSL: {style}",
-  "Ctrl/Cmd+点击切换选择；Shift+点击连选。也可用 Ctrl/Cmd+空格或 Shift+↑/↓。": "Ctrl/Cmd-click toggles selection. Shift-click selects a range. Or use Ctrl/Cmd+Space or Shift+↑/↓.",
+  "方向键进入结果后，空格切换选择，Ctrl/Cmd+A 全选。Ctrl/Cmd+点击切换选择，Shift+点击连选。": "After moving to the results with an arrow key, Space toggles selection and Ctrl/Cmd+A selects all. Ctrl/Cmd-click toggles an item and Shift-click selects a range.",
   "正在复制…": "Copying…",
   "取消全选": "Deselect all",
   "将所选文献加入目录": "Add selected items to a collection", "创建目录": "Create collection", "目录名称": "Collection name",

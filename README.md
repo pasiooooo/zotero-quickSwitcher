@@ -85,8 +85,8 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 文献检索、标签页、大纲和目录面板都支持多选：
 
-- `Ctrl/Cmd+Space` 或 `Ctrl/Cmd+点击` 切换一行的选择；`Shift+↑/↓` 或 `Shift+点击` 选择连续范围。
-- 焦点在结果或操作区时，`Ctrl/Cmd+A` 选中全部匹配项，包括尚未显示的结果。焦点在输入框时，同一组合只全选查询文字，按 `Backspace` 或 `Delete` 可清空。
+- 用方向键进入结果后，按 `Space` 勾选或取消当前条目，再用方向键移动可保留已选条目。也可以用 `Ctrl/Cmd+Space` 或 `Ctrl/Cmd+点击` 切换单条，用 `Shift+↑/↓` 或 `Shift+点击` 连选。
+- 已勾选条目或用方向键进入结果后，按 `Ctrl/Cmd+A` 全选匹配项，包括尚未显示的结果。点回输入框或用 `←/→` 移动文字光标后，空格照常输入，`Ctrl/Cmd+A` 全选查询文字。
 - 对多选结果执行动作时，失败项保留选择，方便重试。中途改变查询或选择会停止处理剩余条目。批量定位以第一篇文献的所属目录为准：能在该目录显示的文献一起选中，其余保留为未完成项。
 
 要把几篇文献放进同一目录，先勾选文献，再点击右下角带加号的文件夹。输入目录名或上级路径，多个词用空格隔开，必须全部匹配。按 `Enter` 加入选中的已有目录；输入新名称后按 `Ctrl/Cmd+Enter`，会在文库顶层新建目录并加入文献。只能选同一文库的普通目录。文献原有的归属不变，也不会重复加入。完成或按 `Esc` 取消后，回到原查询和选择。
@@ -293,8 +293,8 @@ Under **Search** and **Switchers**, you can reassign a combination, leave it bla
 
 These shortcuts work in item search and in the tab, outline and collection switchers:
 
-- `Ctrl/Cmd+Space` or `Ctrl/Cmd+click` toggles a row. Use `Shift+↑/↓` or `Shift+click` for a range.
-- With focus on the results or action buttons, `Ctrl/Cmd+A` selects every match, including results that haven’t loaded yet. In the search box it selects the query text instead; `Backspace` or `Delete` clears it.
+- Use an arrow key to move to the results, then press `Space` to toggle the current row. Arrow keys retain the checked rows as you move. `Ctrl/Cmd+Space` and `Ctrl/Cmd+click` also toggle a row; `Shift+↑/↓` and `Shift+click` select a range.
+- After checking an item or moving to the results with an arrow key, press `Ctrl/Cmd+A` to select every match, including results that haven’t loaded yet. Click the query box or use `←/→` to move the text cursor to resume editing. `Space` then types a space and `Ctrl/Cmd+A` selects the query text.
 - If an action fails for some items, they stay selected for another try. Changing the query or selection stops the rest of the batch. When locating several papers, the plugin opens a collection containing the first paper, selects the papers visible there and leaves the others pending.
 
 To file several papers together, select them and click the folder with a plus sign at the bottom right. Type a collection name or part of its parent path. If you enter several words, all must match. Press `Enter` to add the papers to the highlighted collection. To create a top-level collection, type its name and press `Ctrl/Cmd+Enter`. The picker accepts regular collections in the same library only. Filing keeps the papers’ existing memberships and doesn’t add duplicates. Finishing or cancelling with `Esc` returns you to your search and selection.

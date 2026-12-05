@@ -432,6 +432,69 @@ test("Ctrl+Space and Shift+arrow keys share the result selection without browsin
   await key("ArrowUp", { shiftKey: true }); assert.deepEqual([...view.picked.values()].map(row => row.itemID), [2]);
 });
 
+test("Space toggles and accumulates results after navigating, but still types spaces in the query", async () => {
+  const view = uiPopup(); view.input.value = "fault"; view.rows = [1, 2, 3].map(itemID => ({ kind: "item", itemID }));
+  view.hasMoreRows = () => false;
+  const get = view.app.prefs.get; view.app.prefs.get = name => name === "queryHistory" ? [{ text: "older", bindings: [], scopes: [] }] : get(name);
+  const picked = () => [...view.picked?.values() || []].map(row => row.itemID);
+  const press = async (key, options = {}) => {
+    const event = { key, target: view.input, preventDefault() { this.defaultPrevented = true; }, ...options };
+    await view.keydown(event); return !!event.defaultPrevented;
+  };
+  assert.equal(await press(" "), false);
+  view.hoverResult({ movementX: 10 }, 1); assert.equal(view.selected, 1);
+  assert.equal(await press(" "), false); assert.deepEqual(picked(), []);
+  assert.equal(await press("ArrowDown"), true); assert.equal(view.selected, 2);
+  assert.equal(await press(" "), true); assert.deepEqual(picked(), [3]);
+  assert.equal(await press(" ", { repeat: true }), true); assert.deepEqual(picked(), [3]);
+  assert.equal(await press("ArrowUp"), true); assert.equal(view.selected, 1);
+  assert.equal(await press(" "), true); assert.deepEqual(picked(), [3, 2]);
+  assert.equal(await press(" ", { isComposing: true }), false); assert.deepEqual(picked(), [3, 2]);
+  assert.equal(await press(" "), true); assert.deepEqual(picked(), [3]);
+  await press("ArrowUp"); await press("ArrowUp"); assert.equal(view.selected, 0);
+  assert.equal(view.input.value, "fault"); assert.deepEqual(picked(), [3]);
+  assert.equal(await press("ArrowLeft"), false); assert.equal(await press(" "), false);
+  assert.equal(view.input.value, "fault"); assert.deepEqual(picked(), [3]);
+  assert.equal(await press("ArrowUp"), true); assert.equal(view.input.value, "older"); assert.deepEqual(picked(), []);
+});
+
+test("a focused result row accepts Space without intercepting a checkbox's native activation", () => {
+  const view = uiPopup(); view.rows = [{ kind: "item", itemID: 1 }];
+  const press = checkbox => {
+    const target = { closest: selector => selector === ".qs-result-main,.qs-outline-branch" || checkbox && selector.startsWith("input,") ? target : null };
+    const event = { key: " ", target, preventDefault() { this.defaultPrevented = true; } };
+    view.keydown(event); return !!event.defaultPrevented;
+  };
+  assert.equal(press(true), false); assert.equal(view.picked?.size || 0, 0);
+  assert.equal(press(false), true); assert.deepEqual([...view.picked.keys()], ["item:1"]);
+});
+
+test("Ctrl/Cmd+A selects all matches after an item is picked or reached by arrow keys", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  for (const isMac of [false, true]) {
+    globalThis.Zotero = { isMac };
+    for (const method of ["arrow", "pick"]) {
+      const view = uiPopup(); view.input.value = "fault"; view.input.setSelectionRange(2, 2);
+      view.itemIDs = [1, 2, 3, 4]; view.rows = view.itemIDs.slice(0, 2).map(itemID => ({ kind: "item", itemID })); view.hasMoreRows = () => false;
+      const press = (key, options = {}) => {
+        const event = { key, target: view.input, preventDefault() { this.defaultPrevented = true; }, ...options };
+        return Promise.resolve(view.keydown(event)).then(() => event);
+      };
+      if (method === "arrow") { await press("ArrowDown"); assert.equal(view.selected, 1); }
+      else view.toggleSelection(0);
+      const modifiers = { ctrlKey: !isMac, metaKey: isMac };
+      assert.ok((await press("a", modifiers)).defaultPrevented);
+      assert.deepEqual(view.chosenRows().map(row => row.itemID), view.itemIDs);
+      assert.deepEqual([view.input.selectionStart, view.input.selectionEnd], [2, 2]);
+      await press("Home");
+      assert.ok((await press("a", modifiers)).defaultPrevented);
+      assert.deepEqual([view.input.selectionStart, view.input.selectionEnd], [0, view.input.value.length]);
+      assert.deepEqual(view.chosenRows().map(row => row.itemID), view.itemIDs);
+    }
+  }
+});
+
 test("switcher select-all includes unloaded directory and outline matches", () => {
   for (const mode of ["directories", "outline"]) {
     const view = uiPopup(); view.mode = view.switchMode = mode; view.picked = new Map(); view.rowNodes = [];

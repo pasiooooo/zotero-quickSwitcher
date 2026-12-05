@@ -66,8 +66,11 @@ export class Launcher {
     this.scopeText = h(doc, "span", { class: "qs-input-scope-text" }); this.scopeLayer.append(this.scopeText, this.selectionLayer);
     const shell = h(doc, "div", { class: "qs-input-shell" }, [this.scopeLayer, this.input]); this.inputShell = shell;
     const editPrefixes = () => this.switchMode === "commands" ? { author: "@" } : this.prefixes();
+    const focusQueryForKeys = () => { this.resultKeyFocus = false; };
+    this.input.addEventListener("focus", focusQueryForKeys);
     this.input.addEventListener("paste", event => { this.pastedText = event.clipboardData?.getData("text/plain") || ""; });
     this.input.addEventListener("beforeinput", event => {
+      focusQueryForKeys();
       if (this.clipboardDraft) {
         const accept = event.inputType === "insertText" && event.data === " ";
         this.finishClipboardDraft(accept);
@@ -85,6 +88,7 @@ export class Launcher {
       if (guarded.value !== undefined) inputChanged(event); else this.schedule(0);
     });
     const inputChanged = event => {
+      focusQueryForKeys();
       this.historyBrowse = null;
       this.inputScopes.sync(this.input.value, editPrefixes());
       if (this.composing) { this.renderInputScopes(); return; }
@@ -107,7 +111,7 @@ export class Launcher {
     this.input.addEventListener("click", () => { if (!this.composing) this.schedule(0); });
     this.input.addEventListener("scroll", () => this.renderInputScopes());
     this.input.addEventListener("select", () => this.renderInputSelection());
-    this.input.addEventListener("pointerdown", event => this.inputPointer(event));
+    this.input.addEventListener("pointerdown", event => { focusQueryForKeys(); this.inputPointer(event); });
     this.input.addEventListener("pointermove", event => { if (this.inputDrag?.id === event.pointerId) this.inputPointer(event); });
     const endDrag = event => {
       if (this.inputDrag?.id !== event.pointerId) return;
@@ -166,7 +170,7 @@ export class Launcher {
     footnote.append(this.hint);
     this.showAll = button("all", "在 Zotero 显示全部结果", () => this.applyAll());
     this.save = button("save", "保存搜索", () => this.saveCurrentSearch());
-    this.selectionCount = h(doc, "span", { class: "qs-selection-count", l10n: { title: "Ctrl/Cmd+点击切换选择；Shift+点击连选。也可用 Ctrl/Cmd+空格或 Shift+↑/↓。" } });
+    this.selectionCount = h(doc, "span", { class: "qs-selection-count", l10n: { title: "方向键进入结果后，空格切换选择，Ctrl/Cmd+A 全选。Ctrl/Cmd+点击切换选择，Shift+点击连选。" } });
     this.selectAllButton = button("selectAll", "全选结果", () => this.toggleAllResults());
     this.selectAllButton.setAttribute("aria-pressed", "false");
     this.selectionBar = h(doc, "div", { class: "qs-selection-bar", hidden: true }, [this.selectionCount, this.selectAllButton]);
@@ -233,6 +237,7 @@ export class Launcher {
       this.stopAdvancedHeight();
       this.openRevision++;
       this.picked?.clear(); this.selectionAnchor = null; this.itemIDs = []; this.manualStyleID = null;
+      this.resultKeyFocus = null;
       this.originalFocus = this.doc.activeElement;
       while (this.originalFocus?.shadowRoot?.activeElement) this.originalFocus = this.originalFocus.shadowRoot.activeElement;
       this.isOpen = true; this.root.hidden = false;
@@ -265,7 +270,7 @@ export class Launcher {
     installStyle(this.doc, this.app.prefs);
     this.setMode(mode);
     if (advanced) this.toggleAdvanced(true);
-    if (!advanced) { this.input.focus(); this.input.select(); }
+    if (!advanced) { this.resultKeyFocus = false; this.input.focus(); this.input.select(); }
   }
   showSwitch(mode) {
     if (this.composing) return false;
@@ -343,6 +348,7 @@ export class Launcher {
   }
   stepQueryHistory(event) {
     if (event.target !== this.input || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !["ArrowUp", "ArrowDown"].includes(event.key) || !this.canBrowseHistory()) return false;
+    if (this.resultKeyFocus !== false && this.picked?.size) return false;
     const older = event.key === "ArrowUp";
     let browse = this.historyBrowse;
     if (!browse) {
@@ -361,7 +367,7 @@ export class Launcher {
     const caret = parseLauncherInput(entry.text, "items", entry.text.length, this.prefixes()).activeFilter ? 0 : entry.text.length;
     this.input.setSelectionRange(...(index < 0 ? browse.selection : [caret, caret]));
     if (index < 0) this.historyBrowse = null;
-    this.clearSelection(); this.schedule(0); return true;
+    this.resultKeyFocus = false; this.clearSelection(); this.schedule(0); return true;
   }
   frame() { return { width: this.win.innerWidth, height: this.win.innerHeight }; }
   finishClipboardDraft(keep = false) {
@@ -911,7 +917,7 @@ export class Launcher {
       }
       const previous = signature === this.resultSignature ? this.rows[this.selected] : null, displayedRows = this.rows, displayedSelection = this.selected, scroll = this.list.scrollTop;
       const anchorRow = signature === this.resultSignature && this.rows[this.selectionAnchor];
-      if (signature !== this.resultSignature) { this.picked?.clear(); this.selectionAnchor = null; this.pageStart = this.list.scrollTop = 0; }
+      if (signature !== this.resultSignature) { this.picked?.clear(); this.selectionAnchor = this.resultKeyFocus = null; this.pageStart = this.list.scrollTop = 0; }
       this.itemIDs = result.itemIDs || result.results.map(row => row.itemID).filter(Boolean);
       this.recentItemIDs = !this.switchMode && query.kind === "recent" && !this.nativeConditions && this.advanced.hidden ? this.itemIDs : null;
       this.pagedItemIDs = !this.switchMode && query.mode === "items" ? this.itemIDs : null;
@@ -1307,6 +1313,7 @@ export class Launcher {
   canSelectResult(index) { return this.ready && !this.composing && this.canSelectMany() && !!this.rows[index] && !this.rows[index].contextOnly; }
   toggleSelection(index = this.selected) {
     if (!this.canSelectResult(index)) return;
+    this.resultKeyFocus = true;
     this.selectionRevision = (this.selectionRevision || 0) + 1;
     this.picked ||= new Map(); const row = this.rows[index], key = selectionKey(row);
     if (this.picked.has(key)) this.picked.delete(key); else this.picked.set(key, row);
@@ -1314,6 +1321,7 @@ export class Launcher {
   }
   selectRange(index, additive = false) {
     if (!this.canSelectResult(index)) return;
+    this.resultKeyFocus = true;
     this.selectionRevision = (this.selectionRevision || 0) + 1;
     this.picked ||= new Map(); const anchor = this.selectionAnchor ?? this.selected;
     this.selectionAnchor = anchor;
@@ -1325,6 +1333,7 @@ export class Launcher {
   }
   selectAllResults() {
     if (!this.ready || !this.canSelectMany()) return;
+    this.resultKeyFocus = true;
     this.selectionRevision = (this.selectionRevision || 0) + 1;
     this.picked ||= new Map(); this.picked.clear();
     const visible = new Map(this.rows.filter(row => row.itemID).map(row => [row.itemID, row]));
@@ -1435,7 +1444,7 @@ export class Launcher {
     return new Promise(resolve => {
       this.win.clearTimeout(this.feedbackTimer); if (this.feedback) this.feedback.hidden = true; if (this.tooltip) this.tooltip.hidden = true;
       const state = Object.fromEntries(["switchMode", "inputMode", "mode", "context", "rows", "rowNodes", "selected", "ready", "itemIDs", "recentItemIDs", "pagedItemIDs",
-        "picked", "selectionAnchor", "selectionRevision", "filterBindings", "currentSpec", "resultSignature", "pickerRows", "pickerSignature", "pickerVisible", "pickerSize", "pageStart",
+        "picked", "selectionAnchor", "selectionRevision", "resultKeyFocus", "filterBindings", "currentSpec", "resultSignature", "pickerRows", "pickerSignature", "pickerVisible", "pickerSize", "pageStart",
         "directoryStart", "advancedSpec", "nativeConditions"].map(key => [key, this[key]]));
       this.collectionPicker = { libraryID, resolve, state, value: this.input.value, caret: [this.input.selectionStart, this.input.selectionEnd],
         scopes: this.inputScopes.records, preview: !this.preview.hidden, advancedHidden: this.advanced.hidden, sourcesHidden: this.sources.hidden,
@@ -1513,6 +1522,7 @@ export class Launcher {
   }
   async navigate(offset, extend, keep) {
     if (!this.ready || !this.rows.length) return;
+    if (this.canSelectResult(this.selected)) this.resultKeyFocus = true;
     const revision = this.revision, row = this.rows[this.selected];
     const move = this.navigationRevision = (this.navigationRevision || 0) + 1;
     if (offset > 0 && this.hasMoreRows() && this.navigationIndex(offset) === this.navigationIndex(offset - 1)) {
@@ -1944,14 +1954,18 @@ export class Launcher {
     if (event.target.closest?.("menuitem,menupopup,panel") || this.root?.querySelectorAll && ["Escape", "Tab", "Enter", "ArrowUp", "ArrowDown"].includes(event.key)
       && [...this.root.querySelectorAll("menupopup,panel")].some(popup => ["showing", "open"].includes(popup.state))) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (this.collectionPicker) this.finishCollectionPicker(null); else this.hide(); return; }
+    const inQuery = event.target === this.input, key = event.key.toLowerCase();
     const accel = (globalThis.Zotero?.isMac ? event.metaKey || event.ctrlKey : event.ctrlKey) && !event.altKey;
-    if (accel && event.key.toLowerCase() === "a" && !event.shiftKey && event.target === this.input) {
-      event.preventDefault(); this.input.setSelectionRange(0, this.input.value.length); this.renderInputSelection(); return;
+    if (inQuery && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) this.resultKeyFocus = false;
+    // Keep DOM focus in the combobox for typing, but route selection keys to actively navigated results.
+    const canSelect = !event.target.closest?.(".qs-advanced") && this.canSelectMany();
+    const resultKeys = canSelect && (!inQuery || (this.resultKeyFocus ?? !!this.picked?.size));
+    if (accel && key === "a" && !event.shiftKey) {
+      if (resultKeys) { event.preventDefault(); this.selectAllResults(); return; }
+      if (inQuery) { event.preventDefault(); this.input.setSelectionRange(0, this.input.value.length); this.renderInputSelection(); return; }
     }
-    if (!event.target.closest?.(".qs-advanced") && this.canSelectMany() && accel) {
-      const key = event.key.toLowerCase();
-      if (key === "a" && !event.shiftKey) { event.preventDefault(); this.selectAllResults(); return; }
-      if (key === " " && !event.shiftKey) { event.preventDefault(); this.toggleSelection(); return; }
+    if (canSelect && accel) {
+      if (key === " " && !event.shiftKey) { event.preventDefault(); if (!event.repeat) this.toggleSelection(); return; }
       if (this.canCopy() && (key === "c" || key === "a" && event.shiftKey)) {
         // Preserve normal text copying when the query itself is selected.
         if (!event.shiftKey && !this.picked?.size && event.target === this.input && this.input.selectionStart !== this.input.selectionEnd) return;
@@ -1983,12 +1997,17 @@ export class Launcher {
     }
     if (event.target.closest?.(".qs-advanced")) return;
     if (event.target !== this.input && (event.target.closest?.("button") || !event.target.closest?.(".qs-result-main,.qs-outline-branch"))) return;
+    if (resultKeys && key === " " && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+      && (inQuery || !event.target.closest?.("input,textarea,select,menulist,[contenteditable]"))) {
+      event.preventDefault(); if (!event.repeat) this.toggleSelection(); return;
+    }
     if (this.stepQueryHistory(event)) { event.preventDefault(); return; }
     if (event.key === "Backspace" && event.target === this.input && !this.switchMode && this.inputMode === "tabs" && !this.input.value) { event.preventDefault(); this.setMode("items"); }
     else if (["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key)) {
       event.preventDefault();
       const step = event.key.startsWith("Page") ? this.pageSize() : 1;
-      return this.navigate(event.key.endsWith("Down") ? step : -step, event.shiftKey, accel);
+      const keep = accel || !event.shiftKey && !!this.picked?.size;
+      return this.navigate(event.key.endsWith("Down") ? step : -step, event.shiftKey, keep);
     }
     else if (event.key === "Enter") {
       event.preventDefault();
