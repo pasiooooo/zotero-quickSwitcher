@@ -3,9 +3,9 @@
     "zotero-quickswitcher@local": {
       "updates": [
         {
-          "version": "0.2.12",
-          "update_link": "https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v0.2.12/zotero-quickswitcher-0.2.12.xpi",
-          "update_hash": "sha256:3a520da7eed294c4375f856c3704da7f8ccc778ddef299527e1ec4bdb5810f7c",
+          "version": "0.3.0",
+          "update_link": "https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v0.3.0/zotero-quickswitcher-0.3.0.xpi",
+          "update_hash": "sha256:79baec3c808a183cecc85c9f692fa8992355bfc71eff306de3466666ab295015",
           "applications": {
             "zotero": {
               "strict_min_version": "10.0.7",
