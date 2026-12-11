@@ -46,19 +46,47 @@ function normalizedMap(input, fulltext = false) {
 
 export function normalize(text) { return fold(String(text ?? "")).replace(/\s+/gu, " ").trim(); }
 
-export function matchRanges(text, needle, { fulltext = false } = {}) {
-  const haystack = normalizedMap(text, fulltext);
-  const query = normalizedMap(needle, fulltext).text.trim();
-  if (!query) return [];
-  const ranges = [];
-  let start = 0;
-  while ((start = haystack.text.indexOf(query, start)) !== -1) {
-    const first = haystack.map[start], last = haystack.map[start + query.length - 1];
-    if (first && last) ranges.push({ start: first.start, end: last.end });
-    start += Math.max(1, query.length);
+function asciiMap(source, fulltext) {
+  const skips = [];
+  let removed = 0;
+  // Single ASCII spaces already have the right value and width.
+  const whitespace = fulltext ? /[ \t-\r-]{2,}|[\t-\r-]/g : /[ \t-\r]{2,}|[\t-\r]/g;
+  const text = source.toLowerCase().replace(whitespace, (run, offset) => {
+    if (run.length > 1) {
+      const at = offset - removed;
+      removed += run.length - 1;
+      skips.push([at, removed]);
+    }
+    return " ";
+  });
+  function offsetAt(index) {
+    // A boundary at a collapsed space is before that entire original run.
+    let lo = 0, hi = skips.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (skips[mid][0] < index) lo = mid + 1;
+      else hi = mid;
+    }
+    return index + (lo ? skips[lo - 1][1] : 0);
   }
-  return ranges;
+  return { text, offsetAt };
 }
+
+export function rangeMatcher(input, { fulltext = false } = {}) {
+  const source = String(input ?? "");
+  const { text, map, offsetAt } = /[^\x00-\x7f]/u.test(source) ? normalizedMap(source, fulltext) : asciiMap(source, fulltext);
+  return needle => {
+    const query = normalizedMap(needle, fulltext).text.trim(), ranges = [];
+    if (!query) return ranges;
+    for (let start = text.indexOf(query); start !== -1; start = text.indexOf(query, start + query.length)) {
+      const end = start + query.length;
+      ranges.push(map ? { start: map[start].start, end: map[end - 1].end } : { start: offsetAt(start), end: offsetAt(end) });
+    }
+    return ranges;
+  };
+}
+
+export function matchRanges(text, needle, options) { return rangeMatcher(text, options)(needle); }
 
 export function makeSnippet(text, ranges = [], max = 180) {
   text = String(text ?? "");
@@ -160,10 +188,13 @@ export function libraryKey(libraryID) {
 export const switchTerms = value => normalize(value).trim().split(/\s+/u).filter(Boolean);
 export const switchMatches = (value, query) => switchTerms(query).every(term => normalize(value).includes(term));
 
-export async function loadedItems(ids, types = ["itemData", "creators", "tags"]) {
-  const items = (await Zotero.Items.getAsync(ids)).filter(Boolean);
+export async function loadItemData(items, types = ["itemData", "creators", "tags"]) {
   if (Zotero.Items.loadDataTypes && items.length) await Zotero.Items.loadDataTypes(items, types);
   return items;
+}
+
+export async function loadedItems(ids, types) {
+  return loadItemData((await Zotero.Items.getAsync(ids)).filter(Boolean), types);
 }
 
 export async function topItem(item) {

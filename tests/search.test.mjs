@@ -131,3 +131,39 @@ test("cached metadata preserves creator boundaries, original punctuation and act
   assert.equal(service.result(item, { text: "" }).creatorDetails, data.creatorDetails);
   assert.equal(service.result(item, { text: "" }).year, "2020");
 });
+
+test("native hit IDs are deduplicated before loading metadata in a single batch; ID-only queries need none", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  for (const childCount of [1, 2, 5]) {
+    const loaded = new Set(), batches = [];
+    const item = (id, parentID, deleted, libraryID = 1) => ({ id, key: String(id), parentID, deleted, libraryID,
+      getField(field) { assert.ok(loaded.has(id)); return field === "title" ? `Fault ${id}` : ""; },
+      getTags() { assert.ok(loaded.has(id)); return [{ tag: "fault" }]; },
+    });
+    const children = Array.from({ length: childCount }, (_, index) => item(10 + index, 2, false));
+    const candidates = [...children.map(child => child.id), 1, 3, 4, 99, 1];
+    const records = new Map([item(1), item(2), item(3, null, true), item(4, null, false, 2), ...children].map(entry => [entry.id, entry]));
+    const library = { libraryID: 1, libraryType: "user" };
+    globalThis.Zotero = {
+      Search: class { addCondition() {} async search() { return candidates; } },
+      Libraries: { userLibraryID: 1, getAll: () => [library], get: () => library },
+      Items: {
+        getAsync: async ids => Array.isArray(ids) ? ids.map(id => records.get(id)) : records.get(ids),
+        loadDataTypes: async (items, fields) => {
+          assert.deepEqual(fields, ["itemData", "creators", "tags"]);
+          batches.push(items.map(({ id }) => id));
+          for (const { id } of items) loaded.add(id);
+        },
+      },
+    };
+    const service = Object.create(SearchService.prototype); service.metadataCache = new Map();
+    const spec = { text: "fault", scope: { type: "library", libraryID: 1 } };
+    assert.deepEqual(await service.search(spec, { limit: 0 }), { results: [], itemIDs: [2, 1], total: 2, warnings: [] });
+    assert.deepEqual(batches, []);
+    const result = await service.search(spec, { limit: 1, recent: [2] });
+    assert.deepEqual(result.itemIDs, [2, 1]);
+    assert.deepEqual(result.results.map(({ id, tags }) => [id, tags]), [[2, ["fault"]]]);
+    assert.deepEqual(batches, [[2, 1]]);
+  }
+});

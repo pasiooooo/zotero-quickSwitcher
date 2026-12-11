@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { t, itemTypeLabel, typeLabels } from "./i18n.mjs";
-import { tokenize, normalize, matchRanges, makeSnippet, plainText, libraryKey, loadedItems, topItem } from "./core.mjs";
+import { tokenize, normalize, matchRanges, rangeMatcher, makeSnippet, plainText, libraryKey, loadItemData, loadedItems, topItem } from "./core.mjs";
 import { authorMatches, groupAuthors } from "./authors.mjs";
 import { filterMatches } from "./filter-match.mjs";
 import { outlineMatches } from "./outline.mjs";
@@ -13,41 +13,53 @@ const tagGlob = filter => !filter.ref && !filter.quoted && /[*?]/u.test(filter.v
 
 function metadata(item) {
   const get = field => plainText(item.getField(field, false, true) || "");
-  const creators = item.getCreators?.() || [];
-  const authors = creators.map(c => [c.firstName, c.lastName].filter(Boolean).join(" ")).join("; ");
-  const date = get("date");
-  return { title: get("title") || item.attachmentFilename || t("无题名"), creator: authors,
-    date: date.match(/\d{4}/)?.[0] || date.slice(0, 4), DOI: get("DOI"), citationKey: get("citationKey"),
-    tag: (item.getTags?.() || []).map(t => t.tag).join("; "), abstractNote: get("abstractNote"), dateText: date,
-    publicationTitle: get("publicationTitle"), publisher: get("publisher"), itemType: Zotero.ItemTypes?.getName?.(item.itemTypeID) || "",
-    itemIconType: item.isPDFAttachment?.() ? "attachmentPDF" : item.isEPUBAttachment?.() ? "attachmentEPUB" : Zotero.ItemTypes?.getName?.(item.itemTypeID) || "" };
+  let offset = 0;
+  const creatorDetails = (item.getCreators?.() || []).map(creator => {
+    const name = [creator.firstName, creator.lastName].filter(Boolean).join(" "), start = offset;
+    offset += name.length + 2;
+    return { ...creator, name, start, end: start + name.length, isAuthor: creator.creatorType === "author" || creator.creatorTypeID != null && creator.creatorTypeID === Zotero.CreatorTypes?.getID("author") };
+  });
+  const creatorValues = creatorDetails.map(creator => creator.name), tagValues = (item.getTags?.() || []).map(t => t.tag);
+  const date = get("date"), itemType = Zotero.ItemTypes?.getName?.(item.itemTypeID) || "";
+  const values = { title: get("title") || item.attachmentFilename || t("无题名"), creator: creatorValues.join("; "),
+    date: date.match(/\d{4}/)?.[0] || date.slice(0, 4), DOI: get("DOI"), citationKey: get("citationKey"), tag: tagValues.join("; "),
+    abstractNote: get("abstractNote"), dateText: date, publicationTitle: get("publicationTitle"), publisher: get("publisher"), itemType,
+    itemIconType: item.isPDFAttachment?.() ? "attachmentPDF" : item.isEPUBAttachment?.() ? "attachmentEPUB" : itemType };
+  return { ...values, normalized: Object.fromEntries(Object.entries(values).map(([field, text]) => [field, normalize(text)])),
+    creatorDetails, creatorValues, authorValues: creatorDetails.filter(creator => creator.isAuthor).map(creator => creator.name), tagValues };
 }
 
-function addGroup(search, terms) {
-  if (terms.length === 1) { search.addCondition(terms[0][0], "contains", terms[0][1]); return; }
-  search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", "any", "");
-  for (const [field, value] of terms) search.addCondition(field, "contains", value);
-  search.addCondition("groupEnd", "true", "");
+function addGroup(search, join, addChildren) {
+  search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", join, "");
+  addChildren(); search.addCondition("groupEnd", "true", "");
 }
 
-function addFilterLeaf(search, leaf) {
-  if (leaf.conditions.length === 1) {
-    const condition = leaf.conditions[0]; search.addCondition(condition.condition, condition.operator, condition.value); return;
-  }
+function addFalse(search) {
+  search.addCondition("title", "is", ""); search.addCondition("title", "isNot", "");
+}
+
+function searchTextFields(spec) {
+  const fields = (spec.fields || defaults).map(field => field === "date" ? "year" : field);
+  if (spec.sources?.notes) fields.push("note");
+  if (spec.sources?.annotations) fields.push("annotationText", "annotationComment");
+  if (spec.sources?.fulltext) fields.push("fulltextContent");
+  return fields;
+}
+
+function addFilterLeaf(search, { join, conditions }) {
+  const emit = () => {
+    if (conditions.length <= 64) {
+      for (const { condition, operator, value } of conditions) search.addCondition(condition, operator, value);
+    } else {
+      const size = Math.max(64, Math.ceil(conditions.length / 64));
+      for (let i = 0; i < conditions.length; i += size) addFilterLeaf(search, { join, conditions: conditions.slice(i, i + size) });
+    }
+  };
+  if (conditions.length === 1) return emit();
+  const block = () => addGroup(search, join, emit);
+  if (join !== "all" || !conditions.length) return block();
   // Zotero flattens ALL groups; OR false keeps each negative block inside SQL parentheses.
-  const guard = leaf.join === "all" && leaf.conditions.length > 1;
-  if (guard) { search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", "any", ""); }
-  search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", leaf.join, "");
-  if (leaf.conditions.length > 64) {
-    const size = Math.max(64, Math.ceil(leaf.conditions.length / 64));
-    for (let i = 0; i < leaf.conditions.length; i += size) addFilterLeaf(search, { join: leaf.join, conditions: leaf.conditions.slice(i, i + size) });
-  } else for (const condition of leaf.conditions) search.addCondition(condition.condition, condition.operator, condition.value);
-  search.addCondition("groupEnd", "true", "");
-  if (guard) {
-    search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", "all", "");
-    search.addCondition("title", "is", ""); search.addCondition("title", "isNot", "");
-    search.addCondition("groupEnd", "true", ""); search.addCondition("groupEnd", "true", "");
-  }
+  addGroup(search, "any", () => { block(); addGroup(search, "all", () => addFalse(search)); });
 }
 
 function filterLeaf(filter, libraryID) {
@@ -81,17 +93,11 @@ function addFilterGroups(search, filters, libraryID) {
   }
   const branches = groups.filter(group => !group.includes(false)).map(group => group.filter(leaf => leaf !== true));
   if (branches.some(branch => !branch.length)) return;
-  if (!branches.length) {
-    // A condition and its negation express false without a non-persistent item-ID snapshot.
-    search.addCondition("title", "is", ""); search.addCondition("title", "isNot", ""); return;
-  }
-  search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", "any", "");
-  for (const branch of branches) {
-    search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", "all", "");
-    for (const leaf of branch) addFilterLeaf(search, leaf);
-    search.addCondition("groupEnd", "true", "");
-  }
-  search.addCondition("groupEnd", "true", "");
+  // A condition and its negation express false without a non-persistent item-ID snapshot.
+  if (!branches.length) return addFalse(search);
+  addGroup(search, "any", () => {
+    for (const branch of branches) addGroup(search, "all", () => branch.forEach(leaf => addFilterLeaf(search, leaf)));
+  });
 }
 
 function validateQueryTree(tree, filters = [], depth = 0, count = { value: 0 }) {
@@ -111,24 +117,15 @@ function addQueryTree(search, tree, spec, negated = false) {
   if (tree.op) {
     const op = negated ? tree.op === "AND" ? "OR" : "AND" : tree.op;
     if (tree.children.length === 1) return addQueryTree(search, tree.children[0], spec, negated);
-    search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", op === "OR" ? "any" : "all", "");
-    for (const child of tree.children) addQueryTree(search, child, spec, negated);
-    search.addCondition("groupEnd", "true", ""); return;
+    return addGroup(search, op === "OR" ? "any" : "all", () => tree.children.forEach(child => addQueryTree(search, child, spec, negated)));
   }
   if (Object.hasOwn(tree, "filterIndex")) {
     const filter = spec.resolvedFilters[tree.filterIndex], leaf = filterLeaf({ ...filter, negated: !!filter.negated !== negated }, search.libraryID);
     if (typeof leaf !== "boolean") addFilterLeaf(search, leaf);
-    else {
-      search.addCondition("groupStart", "true", ""); search.addCondition("joinMode", leaf ? "any" : "all", "");
-      search.addCondition("title", "is", ""); search.addCondition("title", "isNot", ""); search.addCondition("groupEnd", "true", "");
-    }
+    else addGroup(search, leaf ? "any" : "all", () => addFalse(search));
     return;
   }
-  const fields = (spec.fields || defaults).map(field => field === "date" ? "year" : field);
-  if (spec.sources?.notes) fields.push("note");
-  if (spec.sources?.annotations) fields.push("annotationText", "annotationComment");
-  if (spec.sources?.fulltext) fields.push("fulltextContent");
-  addFilterLeaf(search, { join: negated ? "all" : "any", conditions: [...new Set(fields)].map(condition => ({ condition, operator: negated ? "doesNotContain" : "contains", value: tree.text })) });
+  addFilterLeaf(search, { join: negated ? "all" : "any", conditions: [...new Set(searchTextFields(spec))].map(condition => ({ condition, operator: negated ? "doesNotContain" : "contains", value: tree.text })) });
 }
 
 export function queryEvidenceSpec(spec) {
@@ -303,19 +300,17 @@ export class SearchService {
       search.addCondition("groupEnd", "true", "");
       for (const c of spec.nativeConditions) if (flags.has(c.condition)) search.addCondition(c.condition, c.operator, c.value);
     }
-    {
-      const fields = spec.fields || defaults;
-      if (spec.queryTree?.op === "AND") for (const child of spec.queryTree.children) addQueryTree(search, child, spec);
-      else if (spec.queryTree) addQueryTree(search, spec.queryTree, spec);
-      else for (const term of tokenize(spec.text)) {
-        const terms = fields.map(field => [field === "date" ? "year" : field, term]);
-        if (spec.sources?.notes) terms.push(["note", term]);
-        if (spec.sources?.annotations) terms.push(["annotationText", term], ["annotationComment", term]);
-        if (spec.sources?.fulltext) terms.push(["fulltextContent", term]);
-        addGroup(search, terms);
+    if (spec.queryTree?.op === "AND") for (const child of spec.queryTree.children) addQueryTree(search, child, spec);
+    else if (spec.queryTree) addQueryTree(search, spec.queryTree, spec);
+    else {
+      const fields = searchTextFields(spec);
+      for (const value of tokenize(spec.text)) {
+        const emit = () => fields.forEach(field => search.addCondition(field, "contains", value));
+        if (fields.length === 1) emit();
+        else addGroup(search, "any", emit);
       }
-      if (!spec.sources?.notes && !spec.nativeConditions && !spec.resolvedFilters?.some(filter => filter.type === "type" && !filter.negated && filter.matches.some(match => match.value === "note"))) search.addCondition("itemType", "isNot", "note");
     }
+    if (!spec.sources?.notes && !spec.nativeConditions && !spec.resolvedFilters?.some(filter => filter.type === "type" && !filter.negated && filter.matches.some(match => match.value === "note"))) search.addCondition("itemType", "isNot", "note");
     if (spec.filters?.length) {
       if (!spec.queryTree) addFilterGroups(search, spec.resolvedFilters, search.libraryID);
       if (spec.resolvedFilters.some(filter => filter.type === "type")) search.addCondition("noChildren", "true", "");
@@ -331,24 +326,14 @@ export class SearchService {
     }
     return search;
   }
-  async getMetadata(item) {
+  async getMetadata(item, { loaded = false } = {}) {
     if (this.metadataCache.has(item.id)) return this.metadataCache.get(item.id);
-    await loadedItems([item.id]);
+    if (!loaded) await loadedItems([item.id]);
     const value = metadata(item);
-    value.normalized = Object.fromEntries(Object.entries(value).map(([field, text]) => [field, normalize(text)]));
-    let offset = 0;
-    value.creatorDetails = (item.getCreators?.() || []).map(creator => {
-      const name = [creator.firstName, creator.lastName].filter(Boolean).join(" "), start = offset;
-      offset += name.length + 2;
-      return { ...creator, name, start, end: start + name.length, isAuthor: creator.creatorType === "author" || creator.creatorTypeID != null && creator.creatorTypeID === Zotero.CreatorTypes?.getID("author") };
-    });
-    value.creatorValues = value.creatorDetails.map(creator => creator.name);
-    value.authorValues = value.creatorDetails.filter(creator => creator.isAuthor).map(creator => creator.name);
-    value.tagValues = (item.getTags?.() || []).map(t => t.tag);
     this.metadataCache.set(item.id, value); return value;
   }
-  result(item, spec, terms = tokenize(spec.text).map(normalize), data = this.metadataCache.get(item.id)) {
-    if (!data) return this.getMetadata(item).then(value => this.result(item, spec, terms, value));
+  result(item, spec, terms = tokenize(spec.text).map(normalize), data = this.metadataCache.get(item.id), options) {
+    if (!data) return this.getMetadata(item, options).then(value => this.result(item, spec, terms, value));
     let score = 0;
     for (const q of terms) {
       if (data.normalized.title === q) score += 100;
@@ -430,18 +415,20 @@ export class SearchService {
     const ids = spec.scope.type === "all" && spec.filters?.length
       ? [...new Set((await Promise.all(this.libraries().map(lib => this.buildSearch(spec, lib.libraryID).search()))).flat())]
       : await this.buildSearch(spec).search();
-    const candidates = await loadedItems(ids);
+    const candidates = await Zotero.Items.getAsync(ids);
     const libraries = new Set(this.libraries().map(lib => lib.libraryID));
     const tops = new Map(), includeNotes = spec.sources?.notes || spec.nativeConditions
       || spec.resolvedFilters?.some(filter => filter.type === "type" && !filter.negated && filter.matches.some(match => match.value === "note"));
     for (const candidate of candidates) {
-      if (candidate.deleted || !libraries.has(candidate.libraryID)) continue;
+      if (!candidate || candidate.deleted || !libraries.has(candidate.libraryID)) continue;
       const top = candidate.parentID ? await topItem(candidate) : candidate;
       if (!top.deleted && (!top.isNote?.() || includeNotes)) tops.set(top.id, top);
     }
     const terms = tokenize(spec.text).map(normalize);
     if (limit === 0) return { results: [], itemIDs: [...tops.keys()], total: tops.size, warnings: [] };
-    let results = [...tops.values()].map(item => this.result(item, spec, terms));
+    // Primary data is enough to resolve parents. Load result fields once, only for surviving tops.
+    const items = await loadItemData([...tops.values()]), options = { loaded: true };
+    let results = items.map(item => this.result(item, spec, terms, undefined, options));
     if (results.some(result => typeof result.then === "function")) results = await Promise.all(results);
     results.sort((a, b) => b.score - a.score || (recent.includes(a.id) ? recent.indexOf(a.id) : Infinity) - (recent.includes(b.id) ? recent.indexOf(b.id) : Infinity) || a.title.localeCompare(b.title));
     const visible = results.slice(0, limit);
@@ -473,8 +460,11 @@ export class SearchService {
       ...(spec.sources?.fulltext ? [{ condition: "fulltextContent", operator: "contains", value }] : []),
     ])];
     const add = (field, text, sourceItemID) => {
-      const ranges = conditions.filter(c => c.condition === field && textOps.has(c.operator)).flatMap(c => matchRanges(text, c.value, { fulltext: field === "fulltextContent" }));
-      if (ranges.length) evidence.push({ field, label: labels[field], text, ranges: ranges.sort((a, b) => a.start - b.start), snippet: makeSnippet(text, ranges.sort((a, b) => a.start - b.start)), sourceItemID });
+      const matches = conditions.filter(c => c.condition === field && textOps.has(c.operator));
+      if (!matches.length) return;
+      const find = rangeMatcher(text, { fulltext: field === "fulltextContent" });
+      const ranges = matches.flatMap(condition => find(condition.value)).sort((a, b) => a.start - b.start);
+      if (ranges.length) evidence.push({ field, label: labels[field], text, ranges, snippet: makeSnippet(text, ranges), sourceItemID });
     };
     if (conditions.some(c => c.condition === "note")) {
       const notes = item.isNote?.() ? [item] : await loadedItems(item.getNotes?.() || [], ["note"]);
