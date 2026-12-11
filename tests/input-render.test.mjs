@@ -33,6 +33,24 @@ test("actual input scope rendering separates all four grouped or bare field guid
   assert.equal(view.scopeText.style.transform, "translateX(-23px)");
   assert.equal(view.input.value, value); assert.equal(view.input.selectionEnd, value.length);
 });
+test("rendered marker widths move the caret only after a complete custom guide", () => {
+  const value = "年(A) :1900 年(B)", view = viewFor(value);
+  view.prefixes = () => ({ ...DEFAULT_PREFIXES, author: "年" });
+  view.win = { getComputedStyle: () => ({ fontWeight: "400", fontSize: "20px", fontFamily: "Fixture" }) };
+  view.inputMeasure = { font: "original", measureText: glyph => ({ width: ({ 年: 20, ":": 4, "@": 14 })[glyph] ?? 10 }) };
+  view.input.style = {};
+  view.inputShell.style.setProperty = (name, value) => { view.inputShell.style[name] = value; };
+  for (const [offset, delta] of [[0, 0], [1, 8], [5, 8], [6, 32], [11, 32], [12, 40], [value.length, 40]]) {
+    view.input.selectionEnd = offset;
+    view.renderInputScopes();
+    assert.deepEqual(markers(view).map(node => node.textContent), ["年", ":", "年"]);
+    assert.equal(view.scopeText.textContent, value);
+    assert.equal(view.input.style.textIndent, `${delta}px`);
+    assert.equal(view.inputShell.style["--qs-marker-width"], "28px");
+    assert.equal(view.inputMeasure.font, "original");
+  }
+});
+
 
 test("scope rendering preserves nested automatic boundaries and does not color quoted or escaped guides", () => {
   const value = '(@(Alice OR (Bob AND Carol)) AND :"1900")', view = viewFor(value);

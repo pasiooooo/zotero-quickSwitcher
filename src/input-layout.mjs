@@ -14,21 +14,6 @@ export function measureInputMarkers(prefixes, font, context) {
   } finally { context.font = previousFont; }
 }
 
-export function inputMarkerLayout(value, scopes, metrics) {
-  const layout = [], used = new Set();
-  for (const scope of scopes) {
-    const start = scope.start;
-    if (scope.type === "logic" || !Number.isInteger(start) || start < 0 || start >= value.length
-      || used.has(start) || !Number.isInteger(scope.markerEnd) && !(scope.open > start)) continue;
-    const marker = String.fromCodePoint(value.codePointAt(start)), end = start + marker.length;
-    const naturalWidth = metrics.widths.get(marker);
-    if (naturalWidth === undefined) continue;
-    layout.push({ start, end, marker, naturalWidth, width: metrics.width, delta: metrics.width - naturalWidth });
-    used.add(start);
-  }
-  return layout.sort((a, b) => a.start - b.start);
-}
-
 export function markerDeltaAt(layout, index) {
   return layout.reduce((delta, marker) => delta + (marker.end <= index ? marker.delta : 0), 0);
 }

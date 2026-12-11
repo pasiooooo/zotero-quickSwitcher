@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { measureInputMarkers, inputMarkerLayout, markerDeltaAt, inputWordRange, sourceSpanAt } from "../src/input-layout.mjs";
-import { DEFAULT_PREFIXES, parseLauncherInput } from "../src/launcher-query.mjs";
-import { inputScopeBlocks } from "../src/input-scopes.mjs";
+import { measureInputMarkers, inputWordRange, sourceSpanAt } from "../src/input-layout.mjs";
 
 function measurement(widths) {
   const measured = [], context = { font: "original", measureText(marker) { measured.push([marker, this.font]); return { width: widths[marker] ?? 10 }; } };
@@ -16,29 +14,6 @@ test("all configured markers and command @ use the widest glyph plus equal horiz
   assert.deepEqual([...metrics.widths], [["年", 20], ["：", 22], [":", 4], ["@", 14]]);
   assert.equal(measured.length, 4); assert.ok(measured.every(([, font]) => font === "20px Fixture"));
   assert.equal(context.font, "original");
-});
-
-test("marker positions preserve raw text and accumulate only completed marker slots", () => {
-  const value = "年(A) :1900 @B", scopes = [
-    { type: "author", start: 0, open: 1, close: 3 },
-    { type: "author", start: 0, open: 2, close: 3 },
-    { type: "year", start: 5, markerEnd: 6, end: 10 },
-    { type: "author", start: 11, markerEnd: 12, end: 13 },
-    { type: "logic", start: 1, open: 1, close: 3 },
-  ];
-  const { context } = measurement({ "年": 20, ":": 4, "@": 14 });
-  const metrics = measureInputMarkers({ author: "年", year: ":" }, "20px Fixture", context), layout = inputMarkerLayout(value, scopes, metrics);
-  assert.deepEqual(layout.map(marker => [marker.start, marker.end, marker.width, marker.delta]), [[0, 1, 28, 8], [5, 6, 28, 24], [11, 12, 28, 14]]);
-  assert.deepEqual([0, 1, 5, 6, 11, 12, 13].map(index => markerDeltaAt(layout, index)), [0, 8, 8, 32, 32, 46, 46]);
-  assert.equal(markerDeltaAt(layout, 12) - markerDeltaAt(layout, 5), 38, "a selection includes only slot expansion within its range");
-  assert.equal(value, "年(A) :1900 @B");
-});
-
-test("layout uses parsed field markers without coloring escaped or quoted guide text", () => {
-  const value = String.raw`"@literal :1900" \@literal @(A) :2000`;
-  const { context } = measurement({ "@": 14, ":": 4 }), metrics = measureInputMarkers(DEFAULT_PREFIXES, "20px Fixture", context);
-  const scopes = inputScopeBlocks(value, [], parseLauncherInput(value, "items", value.length)), layout = inputMarkerLayout(value, scopes, metrics);
-  assert.deepEqual(layout.map(marker => marker.start), [value.indexOf("@(A)"), value.indexOf(":2000")]);
 });
 
 test("logical DOM spans ignore element padding and use the following text at marker boundaries", () => {
