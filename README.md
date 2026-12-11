@@ -138,7 +138,7 @@ PPT CSL 推荐：
 
 输入 `#` 可浏览所选文库中的标签。按 `Enter` 选中某个标签，只看带该标签的文献；也可以直接输入 `#待读`，匹配名称含「待读」的标签。`#(待读) :(2025)` 可以进一步限定年份。
 
-多个词默认按 `AND` 连接。用 `AND`、`OR`、`NOT` 和括号组合条件；双引号保留完整短语或字段值。未加引号的条件支持 `*` 和 `?`。要搜索引导符或括号本身，在前面加反斜杠，如 `\@Draft`、`\(`。
+多个关键词默认同时匹配。要组合布尔条件，请用大写的 `AND`、`OR`、`NOT` 和括号。小写或混合大小写的 `and`、`or`、`not` 仍是关键词，例如 `Earthquakes and Friction Laws`。双引号保留完整短语或字段值，其中的大写运算符也按文字搜索。未加引号的条件支持 `*` 和 `?`。要搜索引导符或括号本身，在前面加反斜杠，如 `\@Draft`、`\(`。
 
 ```text
 树冠 "步行道温度"
@@ -346,7 +346,7 @@ A prefix opens a filter and a list of suggestions. Press `Enter` to choose a sug
 
 Type `#` to browse tags in the selected library or libraries. Press `Enter` on a tag to find items with that exact tag, or type `#review` to match tag names containing “review”. Combine `#("to read")` with `:(2025)` to narrow your reading list by year.
 
-Terms are joined with `AND` by default. Use `AND`, `OR`, `NOT` and parentheses to group conditions. Double quotes preserve a phrase or field value; unquoted conditions accept `*` and `?`. To search for a prefix or parenthesis literally, escape it with a backslash, as in `\@Draft` or `\(`.
+All keywords must match by default. Use uppercase `AND`, `OR`, `NOT` and parentheses to combine conditions. Lowercase or mixed-case words stay literal, as in `Earthquakes and Friction Laws`. Double quotes preserve a phrase or field value and make uppercase operators literal too. Unquoted conditions accept `*` and `?`. To search for a prefix or parenthesis literally, escape it with a backslash, as in `\@Draft` or `\(`.
 
 ```text
 canopy "walking route temperature"

@@ -22,6 +22,13 @@ test("phrases and literal Boolean names survive serialization and NOT remains a 
   assert.ok(value.copyText.includes(" NOT AU=(Smith)"));
   assert.ok(value.copyText.includes('"Law AND NOT Science"'));
 });
+test("WoS export quotes literal and, or and not without losing them or turning them into operators", () => {
+  const value = expression("Earthquakes and Friction Laws");
+  assert.equal(value.error, "");
+  assert.equal(value.copyText, '(TS=(Earthquakes) AND TS=("and") AND TS=(Friction) AND TS=(Laws))');
+  assert.equal(expression("Rock or Soil OR Not Clay").copyText, '((TS=(Rock) AND TS=("or") AND TS=(Soil)) OR (TS=("Not") AND TS=(Clay)))');
+  assert.equal(expression('"Earthquakes and Friction Laws"').copyText, 'TS=("Earthquakes and Friction Laws")');
+});
 test("removing local OR branches keeps portable Boolean grouping and does not leave dangling operators", () => {
   const value = expression('rock /Project OR @Roe -@Smith ');
   assert.equal(value.error, ""); assert.ok(!value.copyText.includes("ZOTERO"));

@@ -110,7 +110,7 @@ export function parseLauncherInput(value, mode = "items", caret = value.length, 
   const words = [];
   for (const [i, part] of parts.entries()) {
     if (part.filter) continue;
-    if (part.raw.toUpperCase() === "OR" && parts[i - 1]?.filter && parts[i + 1]?.filter) parts[i + 1].filter.join = "or";
+    if (part.raw === "OR" && parts[i - 1]?.filter && parts[i + 1]?.filter) parts[i + 1].filter.join = "or";
     else words.push(part.raw);
   }
   const text = words.join(" ");
@@ -118,7 +118,8 @@ export function parseLauncherInput(value, mode = "items", caret = value.length, 
   // An unfinished name may contain spaces while choosing a suggestion; Enter quotes the chosen name.
   if (!activeFilter && caret === value.length && value.trimEnd() === value && filters.length) {
     const last = filters.at(-1), tail = value.slice(last.end);
-    if (last.type !== "year" && !last.quoted && !/[*?]/.test(last.value) && tail.trim() && !/\bOR\b/i.test(tail) && !hasUnescapedGuide(tail, prefixes)) {
+    const explicitTail = parts.some(part => part.start >= last.end && (part.raw === "OR" || value[part.start] === '"'));
+    if (last.type !== "year" && !last.quoted && !/[*?]/.test(last.value) && tail.trim() && !explicitTail && !hasUnescapedGuide(tail, prefixes)) {
       activeFilter = { ...last, end: value.length, value: literalInput(value.slice(last.bodyStart), prefixes, false).trim() };
     }
   }
@@ -148,8 +149,13 @@ export function replaceLauncherFilter(value, filter, label, prefixes = DEFAULT_P
   return { value: prefix + separator + replacement + value.slice(filter.end).trimStart(), caret };
 }
 
+// Keyword matching ignores case, but Boolean syntax only reserves uppercase words.
+function operatorAt(value, index) {
+  return /^(?:AND|OR|NOT)(?=\s|[()]|$)/u.exec(value.slice(index))?.[0];
+}
+
 function structuredInput(value, prefixes) {
-  let quoted = false, guides = false, boolean = false;
+  let quoted = false, guides = false, hasOr = false;
   for (let index = 0; index < value.length; index++) {
     if (escapeAt(value, index, prefixes) !== null) { index++; continue; }
     if (value[index] === '"') { quoted = !quoted; continue; }
@@ -158,10 +164,12 @@ function structuredInput(value, prefixes) {
     if (guide) guides = true;
     if (value[index] === "(" && (!guide || value[index + 1] === "(")) return true;
     if (value[index] === ")" && !guide) return true;
-    if ((index === 0 || /\s|[()]/u.test(value[index - 1])) && /^(?:AND|NOT)(?=\s|[()]|$)/iu.test(value.slice(index))) return true;
-    if ((index === 0 || /\s/u.test(value[index - 1])) && /^OR(?=\s)/iu.test(value.slice(index)) && value.slice(0, index).trim() && value.slice(index + 2).trim()) boolean = true;
+    if (index > 0 && !/[\s()]/u.test(value[index - 1])) continue;
+    const op = operatorAt(value, index);
+    if (op === "AND" || op === "NOT") return true;
+    if (op === "OR" && value.slice(0, index).trim() && value.slice(index + op.length).trim()) hasOr = true;
   }
-  return boolean && !guides;
+  return hasOr && !guides;
 }
 
 function hasOutlineScope(value, prefixes) {
@@ -180,10 +188,7 @@ function parseStructuredInput(value, mode, caret, prefixes, { outline, current, 
   const guideAt = index => literalGuides ? undefined : markerType(value, index, prefixes);
   const fail = message => { error ||= message; };
   const skip = () => { while (/\s/u.test(value[index] || "") && index < value.length) index++; };
-  const operator = () => {
-    const match = /^(AND|OR|NOT)(?=\s|[()]|$)/iu.exec(value.slice(index));
-    return match?.[1].toUpperCase();
-  };
+  const operator = () => operatorAt(value, index);
   const group = (op, children, start, end) => children.length === 1 ? children[0] : { op, children, start, end };
   const quote = () => {
     const start = index++, bodyStart = index; let text = "";

@@ -26,6 +26,45 @@ test("phrases retain their complete text and quoted operators and guides remain 
   assert.deepEqual(shape(parsed('-@(A OR B)').queryTree), { NOT: [{ OR: [{ filter: 0 }, { filter: 1 }] }] });
 });
 
+test("title words and, or and not are literal unless fully uppercase and unquoted", () => {
+  for (const title of ["Earthquakes and Friction Laws", "Learning or Forgetting", "Why Rocks are Not Smooth", "Rock And Soil", "not", "on and off", "AND-like OR-based NOT,"]) {
+    const query = parsed(title);
+    assert.equal(query.queryTree, undefined, title);
+    assert.equal(query.complete, undefined, title);
+    assert.deepEqual(tokenize(query.text), title.split(" "), title);
+  }
+  assert.deepEqual(tokenize(parsed("(Earthquakes and Friction Laws) OR Tremors").text), ["Earthquakes", "and", "Friction", "Laws", "Tremors"]);
+  assert.deepEqual(tokenize(parsed('"OR" AND "NOT"').text), ["OR", "NOT"]);
+});
+
+test("field values keep ordinary conjunctions and only uppercase OR joins legacy field filters", () => {
+  const fields = parsed('!(Rock and Soil OR Earth or Space) /(Why Not Here)');
+  assert.deepEqual(fields.filters.map(({ value }) => value), ["Rock and Soil", "Earth or Space", "Why Not Here"]);
+  assert.deepEqual(shape(fields.queryTree), { AND: [{ OR: [{ filter: 0 }, { filter: 1 }] }, { filter: 2 }] });
+  for (const word of ["or", "Or", '"OR"']) {
+    const literal = parsed(`@Alice ${word} @Bob `);
+    assert.deepEqual(literal.filters.map(({ join }) => join), ["and", "and"]);
+    assert.deepEqual(tokenize(literal.text), [word.replaceAll('"', '')]);
+  }
+  const explicit = parsed("@Alice OR @Bob ");
+  assert.deepEqual(explicit.filters.map(({ join }) => join), ["and", "or"]);
+  assert.equal(explicit.text, "");
+});
+
+test("legacy filter suggestions keep conjunctions in names but leave explicit operators and quoted topics outside", () => {
+  for (const text of ["/Rock or Soil", "/Rock Or Soil", "/Rock OR-based Soil"]) {
+    assert.equal(parsed(text, text.length).activeFilter?.value, text.slice(1), text);
+  }
+  const operator = "/Rock OR";
+  assert.equal(parsed(operator, operator.length).activeFilter, undefined);
+  for (const input of ['/Rock "Law OR Soil"', '/Rock "Law and Soil"']) {
+    const query = parsed(input, input.length);
+    assert.equal(query.activeFilter, undefined, input);
+    assert.deepEqual(query.filters.map(({ value }) => value), ["Rock"]);
+    assert.deepEqual(tokenize(query.text), [input.slice(7, -1)]);
+  }
+});
+
 test("caret replacement changes one inherited field leaf without swallowing its group or sibling", () => {
   const input = 'fault @(First Author OR Second Author) /(Core) ';
   const query = parsed(input, input.indexOf("Second") + 6);

@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { SearchService } from "../src/search.mjs";
 import { normalize } from "../src/core.mjs";
 import { groupAuthors } from "../src/authors.mjs";
+import { parseLauncherInput } from "../src/launcher-query.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
-function fixture({ roles = false } = {}) {
+function fixture({ roles = false, titles = [] } = {}) {
   const searches = [], libraries = [{ libraryID: 1, libraryType: "user", name: "Library A" }, { libraryID: 2, libraryType: "group", name: "Library B" }];
   const ada = { firstName: "Ada", lastName: "Lovelace", creatorTypeID: 1 }, alan = { firstName: "Alan", lastName: "Turing", creatorTypeID: 1 };
   const people = [
@@ -32,6 +33,7 @@ function fixture({ roles = false } = {}) {
     raw.push({ id: 8, libraryID: 1, title: "fault presented", creators: [contributor, presenter], collections: [] },
       { id: 9, libraryID: 1, title: "fault edited", creators: [editor], collections: [] });
   }
+  raw.push(...titles.map((title, index) => ({ id: 10 + index, libraryID: 1, title, creators: [], collections: [] })));
   const items = raw.map(row => ({ ...row, key: `ITEM000${row.id}`, getField: field => row[field] || "",
     getCreators: () => row.creators, getTags: () => [], isNote: () => false, isAttachment: () => false, isRegularItem: () => false }));
   const directories = [
@@ -91,6 +93,16 @@ test("author AND, OR and exclusion return the expected coauthor sets, with text 
   assert.deepEqual(await f.ids(f.spec([f.author("Nobody"), { ...a, join: "or" }])), [1, 2]);
   assert.deepEqual(await f.ids(f.spec([f.author("Nobody", true)])), [1, 2, 3, 4]);
   assert.deepEqual(await f.ids({ ...f.spec([a, { ...b, join: "or" }]), text: "Chinese" }), []);
+});
+
+test("title search keeps and as a search term, while explicit AND joins terms", async () => {
+  const title = "Earthquakes and Friction Laws";
+  const f = fixture({ titles: [title, "Earthquakes Friction Laws", "Friction Laws"] });
+  const search = text => f.ids({ ...f.spec([]), ...parseLauncherInput(text, "items", -1) });
+  assert.deepEqual(await search(title), [10]);
+  assert.deepEqual(await search(title.toLowerCase()), [10]);
+  assert.deepEqual(await search("Earthquakes AND Friction Laws"), [10, 11]);
+  assert.deepEqual(await search(JSON.stringify(title)), [10]);
 });
 
 test("structured text and field groups share AND/OR precedence and invert nested NOT without flattening phrases", async () => {

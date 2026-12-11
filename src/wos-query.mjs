@@ -3,6 +3,7 @@ import { tokenize } from "./core.mjs";
 import { t } from "./i18n.mjs";
 
 const unique = values => [...new Set(values.filter(Boolean))];
+// Protect WoS-reserved words even when the launcher treats them as literal keywords.
 const valueText = value => /\s|[()"=]|^(AND|OR|NOT|NEAR|SAME)$/iu.test(value) ? `"${value.replace(/[\r\n]+/gu, " ")}"` : value;
 const clause = (tag, values, extra = {}) => ({ tag, values: unique(values.map(String)), unsafeQuote: values.some(value => String(value).includes('"')), ...extra });
 const group = (op, children) => children.length === 1 ? children[0] : { op, children };
