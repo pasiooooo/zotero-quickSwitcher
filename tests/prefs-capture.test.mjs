@@ -67,3 +67,22 @@ test("Citations is separate and optional font and size controls clear independen
   assert.equal(fixture.app.prefs.get("citationFontSize"), "20");
   set(size, "", "change"); assert.equal(fixture.app.prefs.get("citationFontSize"), "");
 });
+
+test("v0.2.9: an asynchronous CSL style refresh keeps the latest native, installed or missing selection", async t => {
+  for (const choice of ["", "apa", "uninstalled"]) await t.test(choice || "native", async t => {
+    const fixture = preferenceFixture(t, { citationStyle: "old" });
+    await fixture.root.qsFlushCredential(true);
+    fixture.root.isConnected = true;
+    const pending = Promise.withResolvers();
+    fixture.app.clipboard = { styles: () => pending.promise };
+    renderPreferences(fixture.win, fixture.app);
+    fixture.app.prefs.set("citationStyle", choice);
+    pending.resolve([{ styleID: "apa", title: "APA" }]);
+    await pending.promise;
+    await Promise.resolve();
+    const control = fixture.field("citationStyle");
+    assert.equal(control.value, choice || "native");
+    assert.deepEqual(control.children[0].children.map(option => option.getAttribute("value")), ["native", "apa", ...(choice === "uninstalled" ? [choice] : [])]);
+    assert.equal(fixture.app.prefs.get("citationStyle"), choice);
+  });
+});

@@ -102,6 +102,26 @@ test("WebDAV syncs font and size separately without adding fields to the legacy 
   assert.throws(() => parseConfig(JSON.stringify({ ...wire, citationFontSizeRecord: wire.citationRecords.citationFont })), /无效/u);
   assert.throws(() => parseConfig(JSON.stringify({ ...wire, citationRecords: { theme: wire.records.theme } })), /无效/u);
 });
+
+test("v0.2.12: citation size and font each round-trip through the versioned wire shape without private state", async () => {
+  for (const font of ["", "Times New Roman", "装饰字体"]) for (const size of ["", "1", "20.25", "400"]) {
+    const a = await client(A);
+    a.prefs.apply([["citationFont", font], ["citationFontSize", size], ["globalShortcut", "Alt+Y"],
+      ["queryHistory", [{ text: "private fixture", bindings: [], scopes: [] }]], ["davUsername", "private fixture"]]);
+    await a.config.work;
+    const sizeRecord = a.config.records.citationFontSize;
+    const wire = a.config.snapshot(), serialized = JSON.stringify(wire);
+    assert.deepEqual(parseConfig(serialized).records, a.config.records);
+    assert.deepEqual(wire.citationFontSizeRecord, sizeRecord);
+    assert.ok(Object.keys(wire.citationRecords || {}).every(key => key === "citationFont"));
+    assert.ok(!Object.hasOwn(wire.records, "citationFont") && !Object.hasOwn(wire.records, "citationFontSize"));
+    assert.doesNotMatch(serialized, /private fixture|globalShortcut|queryHistory|davUsername/u);
+    const b = await client(B);
+    await b.config.merge(parseConfig(serialized).records);
+    assert.equal(b.prefs.get("citationFont"), font);
+    assert.equal(b.prefs.get("citationFontSize"), size);
+  }
+});
 test("offline edits merge independent settings and keep each shortcut/prefix group valid after same-clock conflicts", async () => {
   const remote = server(), a = await client(A), b = await client(B), sa = syncFor(a, remote), sb = syncFor(b, remote);
   await sa.sync(); await sb.sync();

@@ -5,7 +5,7 @@ test("XPI packaging is deterministic, ignores unlisted files and fails on missin
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   execFileSync(python, ["-B", "-c", String.raw`
 from pathlib import Path
-import shutil, subprocess, sys, tempfile, zipfile
+import json, shutil, subprocess, sys, tempfile, zipfile
 root = Path.cwd()
 with tempfile.TemporaryDirectory() as temp:
     stage = Path(temp) / "addon"
@@ -22,7 +22,17 @@ with tempfile.TemporaryDirectory() as temp:
     with zipfile.ZipFile(target) as archive:
         assert archive.testzip() is None
         assert archive.read("content/quickswitcher.js") == b"fixture bundle"
-        assert {"manifest.json", "content/THIRD-PARTY-LICENSES.txt"} <= set(archive.namelist())
+        pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["version"] == pkg["version"] and manifest["author"] == pkg["author"]
+        assert manifest["homepage_url"] == pkg["repository"]["url"].removesuffix(".git")
+        zotero = manifest["applications"]["zotero"]
+        assert zotero["id"] == "zotero-quickswitcher@local"
+        assert zotero["update_url"] == manifest["homepage_url"].replace("github.com", "raw.githubusercontent.com") + "/main/updates.json"
+        assert archive.read("LICENSE") == (root / "LICENSE").read_bytes()
+        assert "content/THIRD-PARTY-LICENSES.txt" in archive.namelist()
+        for name in set(archive.namelist()) - {"LICENSE", "content/quickswitcher.js"}:
+            assert archive.read(name) == (stage / name).read_bytes(), name
         assert "content/unlisted.js" not in archive.namelist() and ".env" not in archive.namelist()
     (stage / "content/preferences.js").unlink()
     assert pack().returncode != 0 and before == target.read_bytes()

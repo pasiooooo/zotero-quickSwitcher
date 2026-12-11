@@ -1625,3 +1625,315 @@ test("a member path in a field candidate preview locates that item instead of se
   await view.activate({ row: item, locate: true, location });
   assert.equal(view.isOpen, false);
 });
+
+function historicalItemRow(itemID) { return { kind: "item", itemID, title: `Paper ${itemID}` }; }
+
+function historicalItemPopup(pageSize, ranking) {
+  const view = uiPopup(), get = view.app.prefs.get;
+  view.input.value = "fault"; view.revision = 1;
+  view.list.clientHeight = pageSize * 32; // UINode rows are 32px tall.
+  view.app.prefs.get = key => key === "defaultScope" ? "all" : get(key);
+  view.app.locations = { get: async () => ({ status: "ready", locations: [] }) };
+  view.app.search = {
+    prepare: async spec => spec,
+    search: async (_spec, { limit }) => {
+      const itemIDs = ranking();
+      return { itemIDs, total: itemIDs.length, results: itemIDs.slice(0, limit).map(historicalItemRow) };
+    },
+    result: async item => historicalItemRow(item.id),
+    metadataCache: new Map(), metadataEvidence: () => [], evidenceForItem: async () => [],
+  };
+  return view;
+}
+
+const pickedItemIDs = view => [...(view.picked?.values() || [])].map(row => row.itemID);
+const currentItemID = view => view.rows[view.selected]?.itemID;
+const titleTexts = node => descendants(node).filter(child => child.className === "qs-title-text").map(child => child.textContent);
+
+async function historicalKey(view, key, options = {}) {
+  const event = { key, target: view.input, preventDefault() { this.defaultPrevented = true; }, ...options };
+  await view.keydown(event);
+  return !!event.defaultPrevented;
+}
+
+function historicalClick(view, index, modifiers) {
+  const event = { button: 0, detail: 1, target: { closest: selector => selector === "[data-index]" ? view.rowNodes[index] : null },
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...modifiers };
+  return view.selectResultByClick(event) && event.defaultPrevented && event.stopped;
+}
+
+test("v0.2.7: item pages publish ordered prefixes even when reads finish backwards or a query is replaced", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  globalThis.Zotero = { Items: { getAsync: async id => ({ id }) } };
+  const first = [24, 5, 31, 8, 17, 22, 3], next = [80, 45, 63, 99, 58, 71, 42];
+  for (const size of [1, 2, 4]) for (const staleFirst of [false, true]) for (const rejectStale of [false, true]) {
+    const label = `size=${size}, staleFirst=${staleFirst}, rejectStale=${rejectStale}`;
+    let ranking = first, searches = 0;
+    const view = historicalItemPopup(size, () => { searches++; return ranking; });
+    const reads = new Map([...first, ...next].map(id => [id, Promise.withResolvers()])), requested = [];
+    view.app.search.result = item => { requested.push(item.id); return reads.get(item.id).promise; };
+    const start = async expected => {
+      const offset = requested.length;
+      const done = Promise.all([view.more(), view.more()]);
+      await Promise.resolve(); // The fixture's getAsync has already fulfilled.
+      assert.deepEqual(requested.slice(offset), expected, label);
+      return { done };
+    };
+    const complete = (ids, reject = false) => {
+      for (const id of ids.toReversed()) {
+        if (reject && id === ids[0]) reads.get(id).reject(new Error("superseded read failed"));
+        else reads.get(id).resolve(historicalItemRow(id));
+      }
+    };
+
+    await view.run();
+    assert.deepEqual(view.rows.map(row => row.itemID), first.slice(0, size), label);
+    const staleIDs = first.slice(size, 2 * size), stale = await start(staleIDs);
+    ranking = next; view.input.value = "next"; view.revision++;
+    await view.run();
+    view.select(size - 1, false); view.toggleSelection(); view.list.scrollTop = 73;
+    const selectedNode = view.rowNodes[size - 1];
+    const checkPrefix = length => {
+      const prefix = next.slice(0, length);
+      assert.deepEqual(view.rows.map(row => row.itemID), prefix, label);
+      assert.deepEqual(titleTexts(view.list), prefix.map(id => `Paper ${id}`), label);
+      assert.deepEqual([currentItemID(view), view.list.scrollTop, pickedItemIDs(view)], [next[size - 1], 73, [next[size - 1]]], label);
+      assert.equal(view.rowNodes[size - 1], selectedNode, label);
+    };
+    const discardStale = async length => {
+      const status = view.lastMessage;
+      complete(staleIDs, rejectStale);
+      assert.deepEqual(await stale.done, [false, false], label);
+      assert.equal(view.lastMessage, status, label);
+      checkPrefix(length);
+    };
+
+    checkPrefix(size);
+    for (let offset = size; offset < next.length; offset += size) {
+      const ids = next.slice(offset, offset + size), page = await start(ids);
+      const interleaved = offset === size && staleFirst;
+      if (interleaved) await discardStale(offset);
+      const joined = interleaved ? await start([]) : null;
+      checkPrefix(offset);
+      complete(ids);
+      assert.deepEqual(await page.done, [true, true], label);
+      if (joined) assert.deepEqual(await joined.done, [true, true], label);
+      checkPrefix(offset + ids.length);
+      if (offset === size && !staleFirst) await discardStale(offset + ids.length);
+    }
+    assert.equal(await view.more(), false, label);
+    assert.deepEqual(requested, [...staleIDs, ...next.slice(size)], label);
+    assert.equal(searches, 2, label);
+  }
+});
+
+test("v0.2.7: candidate previews retain published content during staging and ignore superseded fills", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  globalThis.Zotero = { Items: { getAsync: async id => ({ id }) } };
+  for (const size of [2, 3]) for (const staleFirst of [false, true]) for (const revisit of [false, true]) {
+    const label = `size=${size}, staleFirst=${staleFirst}, revisit=${revisit}`;
+    const view = uiPopup(), timers = new Map();
+    view.mode = "authors"; view.revision = 1;
+    view.root = new UINode(view.doc, "html");
+    view.rows = ["Shown", "Older", "Other"].map(title => ({ kind: "author", key: title, title }));
+    view.currentSpec = { text: "", scope: { type: "all" } };
+    const stages = () => view.preview.children.filter(node => node.className === "qs-preview-stage");
+    const committed = () => view.preview.children.filter(node => node.getAttribute("aria-hidden") !== "true").flatMap(titleTexts);
+    Object.assign(view.preview, {
+      hidden: false, clientHeight: size * 32,
+      querySelector(selector) { return descendants(this).find(node => `.${node.className}` === selector); },
+      append(node) {
+        UINode.prototype.append.call(this, node);
+        node.remove = () => { this.children = this.children.filter(child => child !== node); };
+        // Short staged cards leave room in the first viewport for another batch.
+        Object.defineProperty(node, "scrollHeight", { get: () => titleTexts(node).length * 16 });
+      },
+    });
+    let timer = 0, loading;
+    view.win = { setTimeout(fn) { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id) };
+    view.loadPickerPreview = page => loading = Launcher.prototype.loadPickerPreview.call(view, page);
+
+    const oldIDs = [43, 32, 49, 45].slice(0, size + 1), newIDs = [77, 65, 79, 68].slice(0, size + 1);
+    const requestIDs = [[11], oldIDs, newIDs], lookedUp = [];
+    const gates = new Map([oldIDs.at(-1), newIDs.at(-1)].map(id => [id, { started: Promise.withResolvers(), release: Promise.withResolvers() }]));
+    view.app.locations = { get: async () => ({ status: "ready", locations: [] }) };
+    view.app.search = {
+      search: async (spec, { limit }) => {
+        const itemIDs = requestIDs[lookedUp.length];
+        lookedUp.push(spec.filters[0].ref.key);
+        return { itemIDs, total: itemIDs.length, results: itemIDs.slice(0, limit).map(historicalItemRow) };
+      },
+      result: async item => {
+        const gate = gates.get(item.id);
+        gate.started.resolve(); await gate.release.promise;
+        return historicalItemRow(item.id);
+      },
+    };
+    const choose = index => { view.select(index, false, false); return view.updatePreview(view.revision); };
+    const begin = async ids => {
+      assert.equal(timers.size, 1, label);
+      const before = loading, [id, fire] = timers.entries().next().value;
+      timers.delete(id); fire();
+      assert.notEqual(loading, before, label);
+      const done = loading, gate = gates.get(ids.at(-1));
+      await Promise.race([gate.started.promise, done]);
+      return { done, finish: () => gate.release.resolve() };
+    };
+    const expect = (titles, busy, scroll) => assert.deepEqual(
+      [committed(), view.preview.inert, view.preview.getAttribute("aria-busy"), view.preview.scrollTop],
+      [titles, busy, busy ? "true" : undefined, scroll], label);
+    const staged = (title, ids) => {
+      assert.equal(stages().length, 1, label);
+      assert.equal(stages()[0].getAttribute("aria-hidden"), "true", label);
+      assert.deepEqual(titleTexts(stages()[0]), [title, ...ids.slice(0, size).map(id => `Paper ${id}`)], label);
+    };
+
+    await choose(0); view.preview.scrollTop = 57;
+    const shown = ["Shown", "Paper 11"];
+    expect(shown, false, 57);
+    await choose(1);
+    const old = await begin(oldIDs);
+    staged("Older", oldIDs); expect(shown, true, 57);
+
+    await choose(2);
+    if (revisit) await choose(1); // Same row and query revision, but a different request.
+    const latest = revisit ? "Older" : "Other";
+    assert.equal(stages().length, 0, label);
+    const newest = await begin(newIDs);
+    staged(latest, newIDs); expect(shown, true, 57);
+    if (staleFirst) {
+      old.finish(); await old.done;
+      staged(latest, newIDs); expect(shown, true, 57);
+    }
+    newest.finish(); await newest.done;
+    const final = [latest, ...newIDs.map(id => `Paper ${id}`)];
+    expect(final, false, 0);
+    if (!staleFirst) { old.finish(); await old.done; expect(final, false, 0); }
+    assert.equal(stages().length, 0, label);
+    assert.deepEqual(lookedUp, ["Shown", "Older", latest], label);
+  }
+});
+
+test("v0.2.9: modifier ranges keep their anchor through hover and paging and remap visible anchors on refresh", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  const ids = [41, 7, 23, 11, 54, 2, 88, 35, 61, 90];
+  for (const size of [2, 4]) for (const isMac of [false, true]) for (const backwards of [false, true]) for (const anchorVisible of [false, true]) {
+    const label = `size=${size}, isMac=${isMac}, backwards=${backwards}, anchorVisible=${anchorVisible}`;
+    globalThis.Zotero = { isMac, Items: { getAsync: async id => ({ id }) } };
+    let rank = ids;
+    const view = historicalItemPopup(size, () => rank), mod = isMac ? { metaKey: true } : { ctrlKey: true };
+    const [anchor, far] = backwards ? [size, size - 2] : [size - 2, size], near = size - 1, extra = size + 1;
+    const expect = (indices, current) => {
+      assert.deepEqual(new Set(pickedItemIDs(view)), new Set(indices.map(index => rank[index])), label);
+      assert.equal(currentItemID(view), rank[current], label);
+    };
+    await view.run();
+    view.hoverResult({ movementX: 10 }, near);
+    assert.equal(await view.more(), true, label);
+    expect([], near);
+    assert.equal(historicalClick(view, size, { shiftKey: true }), true, label);
+    expect([...Array(size + 1).keys()], size); // The anchor predates hover and the page append.
+    view.clearSelection();
+    assert.equal(historicalClick(view, size - 2, mod), true, label);
+    assert.equal(historicalClick(view, extra, mod), true, label);
+    assert.equal(historicalClick(view, size - 2, mod), true, label); // Toggle the original pick off.
+    if (backwards) assert.equal(historicalClick(view, anchor, mod), true, label);
+    view.hoverResult({ movementX: 10 }, far);
+    expect(backwards ? [extra, anchor] : [extra], far);
+    assert.equal(historicalClick(view, far, { ...mod, shiftKey: true }), true, label);
+    expect([extra, size - 2, size - 1, size], far);
+    assert.equal(await historicalKey(view, backwards ? "ArrowDown" : "ArrowUp", { shiftKey: true }), true, label);
+    expect([anchor, near], near);
+
+    const [head, tail] = ids.slice(-2), anchorID = ids[anchor], focusID = ids[near];
+    const rest = ids.filter(id => ![head, tail, anchorID, focusID].includes(id));
+    rank = [head, focusID, ...(anchorVisible ? [anchorID, ...rest, tail] : [tail, ...rest, anchorID])];
+    view.revision++; await view.run();
+    assert.equal(currentItemID(view), focusID, label);
+    // An anchor outside the loaded page is dropped even if it remains a match.
+    assert.equal(historicalClick(view, 0, { shiftKey: true }), true, label);
+    expect(anchorVisible ? [0, 1, 2] : [0, 1], 0);
+
+    view.input.value = "replacement"; view.revision++; await view.run();
+    expect([], 0);
+    assert.equal(historicalClick(view, 1, { shiftKey: true }), true, label);
+    expect([0, 1], 1);
+  }
+});
+
+test("v0.2.10: Space and Select All follow query or result ownership across a page boundary", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  const ids = [41, 7, 23, 11, 54, 2, 88];
+  for (const size of [2, 4]) for (const isMac of [false, true]) for (const entry of ["click", "arrow"]) for (const pageFirst of [false, true]) {
+    const label = `size=${size}, isMac=${isMac}, entry=${entry}, pageFirst=${pageFirst}`;
+    globalThis.Zotero = { isMac, Items: { getAsync: async id => ({ id }) } };
+    const view = historicalItemPopup(size, () => ids), mod = isMac ? { metaKey: true } : { ctrlKey: true };
+    const gate = Promise.withResolvers(), caret = [2, 2], allText = [0, view.input.value.length];
+    view.app.search.result = async item => { await gate.promise; return historicalItemRow(item.id); };
+    const check = async (key, options, handled, picked, selection = caret) => {
+      assert.equal(await historicalKey(view, key, options), handled, label);
+      assert.deepEqual(pickedItemIDs(view), picked, label);
+      assert.deepEqual([view.input.value, view.input.selectionStart, view.input.selectionEnd], ["fault", ...selection], label);
+    };
+
+    await view.run(); view.input.setSelectionRange(...caret);
+    view.hoverResult({ movementX: 10 }, size - 1);
+    await check(" ", {}, false, []);
+    await check("a", mod, true, [], allText);
+    view.input.setSelectionRange(...caret);
+
+    const page = view.more();
+    if (pageFirst) { gate.resolve(); assert.equal(await page, true, label); }
+    const moving = entry === "arrow" ? historicalKey(view, "ArrowDown") : null;
+    const target = ids[entry === "arrow" && pageFirst ? size : size - 1];
+    if (entry === "click") {
+      assert.equal(historicalClick(view, size - 1, mod), true, label);
+      await check(" ", {}, true, []); // The last pick can be toggled off without giving ownership back.
+    }
+    assert.equal(currentItemID(view), target, label);
+    await check(" ", {}, true, [target]);
+    await check(" ", { repeat: true }, true, [target]);
+    await check(" ", { isComposing: true }, false, [target]);
+    await check("a", { ...mod, isComposing: true }, false, [target]);
+    const checkbox = { closest: selector => selector === ".qs-result-main,.qs-outline-branch" || selector.startsWith("input,") ? checkbox : null };
+    await check(" ", { target: checkbox }, false, [target]);
+
+    if (moving) {
+      gate.resolve(); assert.equal(await moving, true, label);
+      assert.equal(currentItemID(view), ids[size], label);
+      // The pending move may clear a pick made after it began; the checks above are at key dispatch.
+    }
+    await check("a", mod, true, ids); // Includes IDs not loaded by either page.
+    await check("Home", {}, false, ids);
+    await check(" ", {}, false, ids);
+    await check("a", mod, true, ids, allText);
+    gate.resolve(); assert.equal(await page, true, label);
+    await check(" ", {}, false, ids, allText);
+    assert.ok(view.rowNodes.every(node => node.getAttribute("data-qs-picked") === "true"), label);
+    const rest = ids.filter(id => id !== ids[entry === "arrow" ? size : size - 1]);
+    await check(" ", mod, true, rest, allText); // The explicit chord works even in the query.
+    await check("a", mod, true, ids, allText);
+  }
+});
+
+test("counterexample: a pending page navigation can clear a newer Space pick", async t => {
+  const previous = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = previous; });
+  globalThis.Zotero = { isMac: false, Items: { getAsync: async id => ({ id }) } };
+  const ids = [41, 7, 23, 11, 54], view = historicalItemPopup(2, () => ids), gate = Promise.withResolvers();
+  await view.run();
+  view.app.search.result = async item => { await gate.promise; return historicalItemRow(item.id); };
+  view.hoverResult({ movementX: 10 }, 1);
+  const moving = historicalKey(view, "ArrowDown");
+  assert.equal(currentItemID(view), 7);
+  assert.equal(await historicalKey(view, " "), true);
+  assert.deepEqual(pickedItemIDs(view), [7]);
+  gate.resolve();
+  assert.equal(await moving, true);
+  assert.equal(currentItemID(view), 23);
+  assert.deepEqual(pickedItemIDs(view), []);
+});

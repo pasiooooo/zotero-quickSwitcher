@@ -458,3 +458,27 @@ test("macOS worker loads AppKit, writes file URLs and releases libraries on succ
   failAppkit = true; invoke(); assert.match(messages.at(-1).message, /AppKit load failed/u);
   assert.equal(calls.at(-1)[0], "close"); assert.match(calls.at(-1)[1], /Foundation/u);
 });
+
+test("v0.2.12: optional typography preserves CSL fragments and plain text for any item count and output kind", async () => {
+  const f = fixture();
+  try {
+    const names = new Map([["", ""], ["Times New Roman", "Times New Roman"], ["R&D <Text>", "R&amp;D &lt;Text&gt;"]]);
+    for (const id of [1, 2, 3]) f.regular(id);
+    const html = '<div class="csl-entry"><i>Français 岩石</i></div>', text = "Français 岩石";
+    const rendered = format => format === "html" ? html : text;
+    f.engine.previewCitationCluster = (_citation, _before, _after, format) => rendered(format);
+    Zotero.Cite.makeFormattedBibliographyOrCitationList = (_engine, _items, format) => rendered(format);
+    for (const [font, escaped] of names) for (const size of ["", "1", "20.25", "400"]) {
+      for (const kind of ["citation", "bibliography"]) for (const count of [1, 2, 3]) {
+        Object.assign(f.settings, { citationFont: font, citationFontSize: size });
+        await f.service.copy(kind, Array.from({ length: count }, (_, index) => ({ itemID: index + 1 })), { win: f.win });
+        const { htmlBytes, textBytes } = f.workers.at(-1).data;
+        const output = referenceFragment(htmlBytes).html;
+        const styles = [font ? `font-family: '${escaped}';` : "", size ? `font-size: ${size}pt;` : ""].filter(Boolean).join(" ");
+        const tag = kind === "citation" ? "span" : "div";
+        assert.equal(output, styles ? `<${tag} style="${styles}">${html}</${tag}>` : html);
+        assert.equal(new TextDecoder("utf-16le").decode(textBytes), text + "\0");
+      }
+    }
+  } finally { f.restore(); }
+});

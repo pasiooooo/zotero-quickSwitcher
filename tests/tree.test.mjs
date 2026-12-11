@@ -12,6 +12,18 @@ test("search gap anchors keep ordinary folder order and missing anchors fall bac
   assert.equal(subtreeEnd(rows, 1), 4); assert.equal(subtreeEnd(rows, 0), 5);
 });
 
+test("v0.2.7: every internal sibling gap has two equivalent anchors, and missing anchors append", () => {
+  const all = Array.from({ length: 7 }, (_, index) => `GAP0000${index}`);
+  for (let count = 0; count <= all.length; count++) for (const keys of [all.slice(0, count), all.slice(0, count).reverse()]) {
+    assert.equal(layoutSlot(null, keys), keys.length);
+    for (const side of ["before", "after"]) assert.equal(layoutSlot({ anchorCollectionKey: "MISSING1", anchorSide: side }, keys), keys.length);
+    for (let gap = 0; gap <= keys.length; gap++) {
+      if (gap) assert.equal(layoutSlot({ anchorCollectionKey: keys[gap - 1], anchorSide: "after" }, keys), gap);
+      if (gap < keys.length) assert.equal(layoutSlot({ anchorCollectionKey: keys[gap], anchorSide: "before" }, keys), gap);
+    }
+  }
+});
+
 test("tree refresh restores selection events after native reload, including RSS selections", async () => {
   const selection = { selectEventsSuppressed: false }, calls = [];
   const view = {
@@ -268,4 +280,27 @@ test("a merged cycle remains visible and a parent key found only in another libr
   await adapter.init();
   assert.deepEqual(view._rows.filter(row => row.isSearch()).map(row => [row.id, row.level]), [["S101", 1], ["S102", 2], ["S103", 1], ["S104", 1]]);
   assert.equal(adapter.parent(first), null); assert.equal(adapter.parent(second), first); assert.equal(adapter.parent(orphan), null);
+});
+
+test("v0.2.7: saved-search drop commits the release target even when hover was on another row", async t => {
+  for (const reverse of [false, true]) await t.test(reverse ? "second to first" : "first to second", async t => {
+    const { adapter, view, layout, search, markers } = await treeFixture(t);
+    const parents = [search(101, "FIRST222", "First"), search(102, "OTHER222", "Other")];
+    const moved = search(103, "MOVED222", "Moved");
+    const [hover, release] = reverse ? parents.reverse() : parents;
+    await adapter.init();
+    await view.selectByID("S103");
+    const data = new Map(), event = { clientY: 115, preventDefault() {}, dataTransfer: {
+      get types() { return [...data.keys()]; }, setData: (key, value) => data.set(key, value), getData: key => data.get(key),
+    } };
+    view.onDragStart(event, view.getRowIndexByID("S103"));
+    view.onDragOver(event, view.getRowIndexByID(`S${hover.id}`));
+    assert.equal(event.dataTransfer.dropEffect, "move");
+    const clock = layout.clock;
+    await view.onDrop(event, view.getRowIndexByID(`S${release.id}`));
+    assert.equal(layout.get("u", moved.key).parentSearchKey, release.key);
+    assert.equal(layout.clock, clock + 1);
+    assert.equal(markers.size, 0);
+    assert.deepEqual(moved.conditions, ["unchanged"]);
+  });
 });
