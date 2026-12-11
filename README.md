@@ -108,7 +108,9 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 PDF 按文件复制，目标软件需支持粘贴文件。引文和参考文献同时提供 HTML 和纯文本。批量复制会去重，缺少本机 PDF 的条目保留以便重试。
 
-面板底部的 CSL 菜单可临时切换样式。在独立的「引用复制」设置页，可设置默认 CSL、引用语言和按应用匹配的规则。例如，Windows 上可为 `powerpnt.exe` 选简短的样式，为 `winword.exe` 选 GB/T 7714；macOS 上对应的应用名是 `Microsoft PowerPoint` 和 `Microsoft Word`。样式需先安装到 Zotero。规则匹配唤起面板前使用的外部应用，不读取文档标题；手动选择优先，无法识别应用时用默认样式。引用字体默认留空，填写字体名后用「保留源格式」粘贴才会带上字体。
+面板底部的 CSL 菜单可临时切换样式。在独立的「引用复制」设置页，可设置默认 CSL、引用语言和按应用匹配的规则。例如，Windows 上可为 `powerpnt.exe` 选简短的样式，为 `winword.exe` 选 GB/T 7714；macOS 上对应的应用名是 `Microsoft PowerPoint` 和 `Microsoft Word`。样式需先安装到 Zotero。规则匹配唤起面板前使用的外部应用，不读取文档标题；手动选择优先，无法识别应用时用默认样式。
+
+引用字体和字号（pt）可以分别设置。要以 20 pt 粘贴，字号填 `20`，在 Word 或 PowerPoint 中选「保留源格式」。两项都留空时，插件原样复制 CSL 生成的富文本，不额外指定字体或字号。
 
 PPT CSL 推荐：
 
@@ -157,7 +159,7 @@ PPT CSL 推荐：
 
 #### Web of Science 检索式
 
-按默认设置，`树冠 :(2025)` 可复制为 `(TS=(树冠) AND PY=(2025))`。条目标签、目录、标签页和大纲只在 Zotero 中有意义，复制时会略去，并保留其余条件之间的布尔关系。只有年份，或表达式无法安全转换时，面板会说明原因，不覆盖剪贴板。WoS 的收录范围和字段内容与本机文库不同，两边的结果不一定相同。
+按默认设置，`Earthquakes and Friction Laws` 可复制为 `TS=(Earthquakes and Friction Laws)`，`树冠 :(2025)` 可复制为 `(TS=(树冠) AND PY=(2025))`。需要在 WoS 中匹配完整题名时，可给题名加双引号。导出会略去 Zotero 标签、目录、标签页和大纲等本地条件，并保留其余条件的布尔分组。只有年份或表达式无法安全转换时，面板会说明原因，不覆盖剪贴板。WoS 的收录范围和匹配规则与本机文库不同，结果不一定相同。
 
 ### 高级搜索与保存搜索
 
@@ -182,7 +184,7 @@ PPT CSL 推荐：
 | 数据 | 去向 |
 | --- | --- |
 | 文献元数据、原生查询条件、文献的目录归属 | 由 Zotero 同步。 |
-| 保存搜索布局、扩展查询规则、可移植设置（含回车动作、引用字体和 CSL 规则） | 通过插件的 WebDAV 同步。 |
+| 保存搜索布局、扩展查询规则、可移植设置（含回车动作、引用字体和字号、CSL 规则） | 通过插件的 WebDAV 同步。 |
 | WebDAV 用户名和凭据、设备标识、全局快捷键、查询历史、最近阅读 | 留在本机，不写入配置导出文件。 |
 
 布局改动立即在本机生效。离线时保留待同步的改动；启用自动同步后，默认每 60 秒检查一次，合并冲突，失败时显示错误。服务器地址不参与自动同步，但手动导出的配置包含该地址，分享文件前请检查。
@@ -316,7 +318,9 @@ To file several papers together, select them and click the folder with a plus si
 
 PDFs go on the clipboard as files, so the receiving app must support pasting files. Citations and bibliographies are available as both HTML and plain text. Batch copying removes duplicates; when a local PDF is missing, that item stays selected for another try.
 
-Use the CSL menu at the bottom of the panel to switch styles for the current task. The **Citations** settings tab lets you set the default CSL, language and app rules. On Windows, for example, assign a short style to `powerpnt.exe` and GB/T 7714 to `winword.exe`. On macOS, use `Microsoft PowerPoint` and `Microsoft Word`. Install the styles in Zotero first. Rules use the app you were in before opening the launcher; they don’t read document titles. A manual choice takes precedence. If the plugin can’t identify the app, it uses the default style. The font field can stay blank. If you enter a font name, choose Keep Source Formatting when pasting.
+Use the CSL menu at the bottom of the panel to switch styles for the current task. The **Citations** settings tab lets you set the default CSL, language and app rules. On Windows, for example, assign a short style to `powerpnt.exe` and GB/T 7714 to `winword.exe`. On macOS, use `Microsoft PowerPoint` and `Microsoft Word`. Install the styles in Zotero first. Rules use the app you were in before opening the launcher; they don’t read document titles. A manual choice takes precedence. If the plugin can’t identify the app, it uses the default style.
+
+Set the citation font and point size independently. For 20 pt, enter `20` and choose **Keep Source Formatting** when pasting into Word or PowerPoint. If both fields are blank, the plugin copies the CSL rich text as generated without specifying a font or size.
 
 PPT CSL Recommend：
 
@@ -365,7 +369,7 @@ Expand the preview to see metadata, matching passages and the PDF. PDF pages loa
 
 #### Web of Science queries
 
-With the default settings, `canopy :(2025)` copies as `(TS=(canopy) AND PY=(2025))`. The copy omits Zotero tags, collections, tabs and outline filters, and keeps the Boolean relationships between the remaining conditions. If only a year remains or the expression can’t be converted safely, the panel explains why and leaves the clipboard untouched. WoS indexes different publications and fields, so its results can differ from your local results.
+With the default settings, `Earthquakes and Friction Laws` copies as `TS=(Earthquakes and Friction Laws)`, and `canopy :(2025)` copies as `(TS=(canopy) AND PY=(2025))`. Put a title in double quotes to search for it as an exact phrase in WoS. The copy omits Zotero tags, collections, tabs and outline filters, and keeps the Boolean grouping of the remaining conditions. If only a year remains or the expression can’t be converted safely, the panel explains why and leaves the clipboard untouched. WoS coverage and matching rules differ from your local library’s, so results can differ.
 
 ### Advanced search and saved searches
 
@@ -390,7 +394,7 @@ Search works without WebDAV. To sync across devices, enter the server URL, usern
 | Data | Where it goes |
 | --- | --- |
 | Item metadata, native search conditions and collection memberships | Zotero syncs these. |
-| Saved-search layout, extended query rules and portable settings, including Enter actions, citation font and CSL rules | The plugin syncs these over WebDAV. |
+| Saved-search layout, extended query rules and portable settings, including Enter actions, citation font and size, and CSL rules | The plugin syncs these over WebDAV. |
 | WebDAV username and credentials, device ID, global shortcut, query history and recent reading | Stay on the device and are left out of configuration exports. |
 
 Layout changes take effect locally right away, including when you’re offline. With automatic sync enabled, the plugin checks every 60 seconds by default, merges conflicting changes and reports any errors. The server URL doesn’t sync, but it does appear in manually exported settings. Check that file before sharing it.

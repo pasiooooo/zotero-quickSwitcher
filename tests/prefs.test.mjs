@@ -160,6 +160,25 @@ test("the optional citation font is validated, normalized and exported as a port
   } finally { delete globalThis.Zotero; }
 });
 
+test("citation point size is optional, validated, portable and resettable", () => {
+  const values = storage(), prefs = new Prefs();
+  try {
+    assert.equal(prefs.get("citationFontSize"), "");
+    prefs.set("citationFontSize", " 020.50 ");
+    assert.equal(values.get("quickswitcher.citationFontSize"), "20.5");
+    assert.equal(prefs.exportConfig().settings.citationFontSize, "20.5");
+    assert.deepEqual(CONFIG_GROUPS.citationFontSize, ["citationFontSize"]);
+    for (const size of ["0", "0.5", "-1", "400.01", "20e0", "20pt", "20.001", "20; color:red", null, 20]) {
+      assert.throws(() => prefs.set("citationFontSize", size), /字号/u);
+      assert.equal(prefs.get("citationFontSize"), "20.5");
+    }
+    prefs.set("citationFontSize", "   "); assert.equal(prefs.get("citationFontSize"), "");
+    prefs.importConfig({ schemaVersion: 1, settings: { citationFontSize: "400" } });
+    assert.equal(prefs.get("citationFontSize"), "400");
+    prefs.reset(); assert.equal(prefs.get("citationFontSize"), "");
+  } finally { delete globalThis.Zotero; }
+});
+
 test("structured search history stays local and tracks offset shifts when a prefix changes", () => {
   const values = storage(), prefs = new Prefs();
   try {

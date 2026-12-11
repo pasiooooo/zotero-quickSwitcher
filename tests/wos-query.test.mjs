@@ -22,12 +22,33 @@ test("phrases and literal Boolean names survive serialization and NOT remains a 
   assert.ok(value.copyText.includes(" NOT AU=(Smith)"));
   assert.ok(value.copyText.includes('"Law AND NOT Science"'));
 });
-test("WoS export quotes literal and, or and not without losing them or turning them into operators", () => {
-  const value = expression("Earthquakes and Friction Laws");
+test("WoS export uses a single same-field clause for ordinary multiword queries", () => {
+  const title = "Earthquakes and Friction Laws";
+  const value = expression(title);
   assert.equal(value.error, "");
-  assert.equal(value.copyText, '(TS=(Earthquakes) AND TS=("and") AND TS=(Friction) AND TS=(Laws))');
-  assert.equal(expression("Rock or Soil OR Not Clay").copyText, '((TS=(Rock) AND TS=("or") AND TS=(Soil)) OR (TS=("Not") AND TS=(Clay)))');
+  assert.equal(value.copyText, `TS=(${title})`);
+  assert.equal(value.text, value.copyText);
+  assert.equal(expression(`${title} :(2025)`).copyText, `(TS=(${title}) AND PY=(2025))`);
+  assert.equal(expression("Regional Slip Rates", { fields: ["title"] }).copyText, "TI=(Regional Slip Rates)");
+  assert.equal(expression("Stress Drop Scaling", { fields: ["abstractNote"] }).copyText, "AB=(Stress Drop Scaling)");
+  assert.equal(expression("seismic :(2025) slip rates").copyText, "(TS=(seismic slip rates) AND PY=(2025))");
+  assert.equal(expression("海洋 地震").copyText, "TS=(海洋 AND 地震)");
+  assert.equal(expression("말 폐렴", { fields: ["title"] }).copyText, "TI=(말 AND 폐렴)");
+  assert.equal(expression("10.1000/abc 10.1000/def", { fields: ["DOI"] }).copyText, "(DO=(10.1000/abc) AND DO=(10.1000/def))");
+});
+
+test("compact WoS clauses preserve exact phrases, unsafe literals, and explicit Boolean boundaries", () => {
+  assert.equal(expression("Rock or Soil OR Not Clay").copyText, '(TS=(Rock "or" Soil) OR TS=("Not" Clay))');
+  assert.equal(expression("(Earthquakes and Friction Laws OR seismic slip) NOT laboratory").copyText, "((TS=(Earthquakes and Friction Laws) OR TS=(seismic slip)) NOT TS=(laboratory))");
   assert.equal(expression('"Earthquakes and Friction Laws"').copyText, 'TS=("Earthquakes and Friction Laws")');
+  assert.equal(expression('fault "and" "rapid slip" fractur*').copyText, 'TS=(fault "and" "rapid slip" fractur*)');
+  assert.equal(expression("and rock and").copyText, 'TS=("and" rock "and")');
+  assert.equal(expression("fault NEAR/3 slip").copyText, 'TS=(fault "NEAR/3" slip)');
+  assert.equal(expression('fault "fault"').copyText, 'TS=(fault "fault")');
+  assert.equal(expression('fault "rock*"').copyText, "");
+  assert.match(expression('fault "rock*"').error, /字面值检索通配符/u);
+  assert.equal(expression("fault r*").copyText, "");
+  assert.equal(expression("Ada Lovelace", { fields: ["creator"] }).copyText, "(AU=(Ada) AND AU=(Lovelace))");
 });
 test("removing local OR branches keeps portable Boolean grouping and does not leave dangling operators", () => {
   const value = expression('rock /Project OR @Roe -@Smith ');
@@ -90,7 +111,7 @@ test("structured query trees preserve Boolean precedence, unary NOT and exact qu
   } };
   const value = buildWosExpression(query);
   assert.equal(value.error, "");
-  assert.equal(value.copyText, "((TS=(fault) OR (TS=(stress) AND TS=(transfer))) NOT AU=(Roe))");
+  assert.equal(value.copyText, "((TS=(fault) OR TS=(stress transfer)) NOT AU=(Roe))");
   const phrase = buildWosExpression({ text: "", filters: [], queryTree: { text: "fault", quoted: true } });
   assert.equal(phrase.copyText, 'TS=("fault")');
   assert.equal(expression('"fault"').copyText, 'TS=("fault")');

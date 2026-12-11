@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 export const ALL_FIELDS = Object.freeze({ fields: ["title", "creator", "date", "DOI", "citationKey", "tag", "abstractNote"], sources: { notes: true, annotations: true, fulltext: true } });
 
-export function tokenize(text) {
-  const tokens = [];
-  let buffer = "", quoted = false;
-  for (let i = 0; i < String(text).length; i++) {
-    const char = String(text)[i];
-    if (char === "\\" && ["\\", '"'].includes(String(text)[i + 1])) buffer += String(text)[++i];
-    else if (char === '"') quoted = !quoted;
-    else if (/\s/u.test(char) && !quoted) { if (buffer) tokens.push(buffer); buffer = ""; }
+export function tokenize(text, { withQuotes = false } = {}) {
+  const tokens = [], input = String(text);
+  let buffer = "", quoted = false, exact = false;
+  const flush = () => {
+    if (buffer) tokens.push(withQuotes ? { value: buffer, exact } : buffer);
+    buffer = ""; exact = false;
+  };
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === "\\" && ["\\", '"'].includes(input[i + 1])) buffer += input[++i];
+    else if (char === '"') { quoted = !quoted; exact = true; }
+    else if (/\s/u.test(char) && !quoted) flush();
     else buffer += char;
   }
   if (quoted) throw new Error("请补全双引号中的短语");
-  if (buffer) tokens.push(buffer);
-  return tokens;
+  flush(); return tokens;
 }
 
 function fold(char) {

@@ -207,6 +207,39 @@ test("styled bibliography HTML uses an escaped font name even when the native in
   } finally { f.restore(); }
 });
 
+test("reference font size is an independent point override for Windows citation HTML", async () => {
+  const f = fixture(); try {
+    f.regular(1);
+    const html = "(<i>Wáng</i>, <b>2024</b>)", text = "(Wáng, 2024)";
+    f.engine.previewCitationCluster = (_citation, _before, _after, format) => format === "html" ? html : text;
+    for (const [font, size, css] of [
+      ["", "20", "font-size: 20pt;"],
+      ["Times New Roman", "20.5", "font-family: 'Times New Roman'; font-size: 20.5pt;"],
+      ["", "", ""],
+    ]) {
+      Object.assign(f.settings, { citationFont: font, citationFontSize: size });
+      await f.service.copy("citation", [{ itemID: 1 }], { win: f.win });
+      const payload = f.workers.at(-1).data;
+      assert.equal(referenceFragment(payload.htmlBytes).html, css ? `<span style="${css}">${html}</span>` : html);
+      assert.equal(new TextDecoder("utf-16le").decode(payload.textBytes), text + "\0");
+    }
+  } finally { f.restore(); }
+});
+
+test("a size-only bibliography works on the non-Windows rich clipboard, and clearing it restores native copying", async () => {
+  const f = fixture(); try {
+    Zotero.isWin = false; f.regular(1); f.settings.citationFontSize = "20";
+    const html = '<div class="csl-entry" style="line-height: 1.35;"><i>中文</i></div>';
+    Zotero.Cite.makeFormattedBibliographyOrCitationList = (_engine, _items, format) => format === "html" ? html : "中文";
+    await f.service.copy("bibliography", [{ itemID: 1 }]);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.clipboard[0], { "text/html": `<div style="font-size: 20pt;">${html}</div>`, "text/plain": "中文" });
+    f.settings.citationFontSize = "";
+    await f.service.copy("bibliography", [{ itemID: 1 }]);
+    assert.equal(f.calls.length, 1); assert.equal(f.clipboard.length, 1);
+  } finally { f.restore(); }
+});
+
 test("Windows references bypass Gecko writes, keep CSL rules and deduplication, and await the native write result", async () => {
   const f = fixture(); try {
     f.regular(1); f.pdf(2, "C:\\a.pdf", 1); const bad = { itemID: 99 };

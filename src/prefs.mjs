@@ -18,7 +18,7 @@ export const DEFAULTS = Object.freeze({
   defaultScope: "library", recursive: true,
   fields: ["title", "creator", "date", "DOI", "citationKey", "tag", "abstractNote"],
   sources: { notes: false, annotations: false, fulltext: false },
-  citationStyle: "", citationFont: "", citationLocale: "", citationRules: [],
+  citationStyle: "", citationFont: "", citationFontSize: "", citationLocale: "", citationRules: [],
   actions: {
     items: { enter: "read", shift: "window", ctrl: "locate", alt: "web" },
     tabs: { enter: "switch", shift: "window", ctrl: "", alt: "web" },
@@ -141,6 +141,11 @@ export function validatePreference(name, value, migrating = false) {
   if (name === "citationFont") {
     if (typeof value !== "string" || /[\u0000-\u001f\u007f-\u009f]/u.test(value) || value.trim().length > 160) throw new Error(t("引用字体无效"));
     value = value.trim();
+  }
+  if (name === "citationFontSize") {
+    const size = typeof value === "string" ? value.trim() : null;
+    if (size === null || size && (!/^\d{1,3}(?:\.\d{1,2})?$/u.test(size) || Number(size) < 1 || Number(size) > 400)) throw new Error(t("引用字号须为 1 至 400 pt，最多两位小数"));
+    value = size ? String(Number(size)) : "";
   }
   if (name === "citationLocale" && (typeof value !== "string" || value !== "" && !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$/u.test(value))) throw new Error(t("引用语言无效"));
   if (name === "citationRules") {
@@ -332,7 +337,7 @@ const descriptions = {
   restoreQuery: "恢复上次查询", preview: "默认展开预览", theme: "主题", density: "列表密度",
   clipboardSearch: "使用最近复制的文字", clipboardSeconds: "复制后有效时长（秒）",
   language: "语言", fontSize: "字号", width: "最大宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
-  citationStyle: "默认 CSL", citationFont: "引用字体", citationLocale: "引用语言",
+  citationStyle: "默认 CSL", citationFont: "引用字体", citationFontSize: "引用字号（pt）", citationLocale: "引用语言",
   syncEnabled: "启用 WebDAV 自动同步", syncSettings: "同步插件配置", syncInterval: "后台检查间隔（秒）", davURL: "WebDAV 地址", davUsername: "用户名",
 };
 export const ACTION_LABELS = Object.freeze({ read: "打开 PDF", locate: "打开所在目录", window: "新窗口打开 PDF", web: "打开 DOI 或 URL", switch: "切换到标签页", jump: "跳转", split: "分屏打开", open: "进入目录", parent: "上级目录", pdf: "复制 PDF 文件", citation: "复制引文", bibliography: "复制参考文献" });
@@ -512,7 +517,9 @@ export function renderPreferences(win, app) {
   }
   sources.append(checks);
   const citations = section(addPanel("citations", "引用复制"), "引用复制", "citations", "Ctrl/Cmd+C 复制 PDF；Ctrl/Cmd+Shift+A 复制引文；Ctrl/Cmd+Shift+C 复制参考文献。支持多选。面板中可临时切换 CSL。");
-  field(citations, "citationFont", "留空不指定字体。粘贴时选择保留源格式。");
+  field(citations, "citationFont");
+  const fontSize = field(citations, "citationFontSize", "填 20 表示 20 pt。字体和字号都留空时，不覆盖 CSL 样式。要应用自定义字体或字号，粘贴时选择「保留源格式」。");
+  fontSize.setAttribute("inputmode", "decimal");
   field(citations, "citationLocale", "留空跟随样式，例如 zh-CN 或 en-US。");
   const stylePicker = (label, changed) => {
     const menu = doc.createXULElement("menulist"); menu.setAttribute("native", "true"); localize(menu, { "aria-label": label });

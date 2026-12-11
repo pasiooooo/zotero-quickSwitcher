@@ -34,7 +34,8 @@ export function parseConfig(text) {
   if (value?.schemaVersion !== 1 || !UUID.test(value.deviceID) || !Number.isSafeInteger(value.clock) || value.clock < 0) throw new Error(t("同步配置格式或版本不支持"));
   const citations = Object.hasOwn(value, "citationRecords") ? value.citationRecords : {};
   if (!citations || typeof citations !== "object" || Array.isArray(citations) || Object.keys(citations).some(group => !citationGroups.has(group))) throw new Error(t("同步配置记录无效"));
-  const records = mergeRecords(value.records, citations);
+  const size = Object.hasOwn(value, "citationFontSizeRecord") ? { citationFontSize: value.citationFontSizeRecord } : {};
+  const records = mergeRecords(value.records, citations, size);
   if (Object.values(records).some(record => record.version.clock > value.clock)) throw new Error(t("同步配置逻辑版本无效"));
   return { schemaVersion: 1, deviceID: value.deviceID, clock: value.clock, records, dirty: !!value.dirty };
 }
@@ -59,9 +60,11 @@ export class ConfigStore {
     return this;
   }
   snapshot({ records = this.records, clock = this.clock, dirty = this.dirty } = {}) {
-    const base = {}, citations = {};
-    for (const [group, record] of Object.entries(records)) (citationGroups.has(group) ? citations : base)[group] = structuredClone(record);
-    return { schemaVersion: 1, deviceID: this.deviceID, clock, records: base, ...(Object.keys(citations).length ? { citationRecords: citations } : {}), dirty };
+    // Versions 0.2.9–0.2.11 only accept citationFont inside citationRecords.
+    const { citationFontSize, ...otherRecords } = records, base = {}, citations = {};
+    for (const [group, record] of Object.entries(otherRecords)) (citationGroups.has(group) ? citations : base)[group] = structuredClone(record);
+    return { schemaVersion: 1, deviceID: this.deviceID, clock, records: base, ...(Object.keys(citations).length ? { citationRecords: citations } : {}),
+      ...(citationFontSize ? { citationFontSizeRecord: structuredClone(citationFontSize) } : {}), dirty };
   }
   transact(operation) { this.work = this.work.catch(() => {}).then(operation); return this.work; }
   changed(entries) {

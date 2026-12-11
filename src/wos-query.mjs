@@ -3,10 +3,41 @@ import { tokenize } from "./core.mjs";
 import { t } from "./i18n.mjs";
 
 const unique = values => [...new Set(values.filter(Boolean))];
-// Protect WoS-reserved words even when the launcher treats them as literal keywords.
-const valueText = value => /\s|[()"=]|^(AND|OR|NOT|NEAR|SAME)$/iu.test(value) ? `"${value.replace(/[\r\n]+/gu, " ")}"` : value;
-const clause = (tag, values, extra = {}) => ({ tag, values: unique(values.map(String)), unsafeQuote: values.some(value => String(value).includes('"')), ...extra });
+const reservedWord = /^(?:AND|OR|NOT|NEAR(?:\/\d+)?|SAME)$/iu;
+const valueText = value => /\s|[()"=]/u.test(value) || reservedWord.test(value) ? `"${value.replace(/[\r\n]+/gu, " ")}"` : value;
+const clause = (tag, values, extra = {}) => ({ tag, values: unique(values.map(String)), ...extra });
 const group = (op, children) => children.length === 1 ? children[0] : { op, children };
+const compactTextTags = new Set(["TS", "TI", "AB"]);
+
+function textClause(tag, term, extra = {}) {
+  return compactTextTags.has(tag) ? { tag, terms: [term], ...extra }
+    : clause(tag, [term.value], { exact: term.exact, local: tag.startsWith("ZOTERO_"), ...extra });
+}
+
+function joinTextClauses(children) {
+  const result = [], byTag = new Map();
+  for (const node of children) {
+    if (!node.terms || node.negated) { result.push(node); continue; }
+    const first = byTag.get(node.tag);
+    if (first) first.terms.push(...node.terms);
+    else {
+      const copy = { ...node, terms: [...node.terms] };
+      byTag.set(node.tag, copy); result.push(copy);
+    }
+  }
+  return result;
+}
+
+function topicText(terms) {
+  // WoS uses implicit AND for adjacent words, except in Chinese and Korean queries.
+  const explicit = terms.some(({ value }) => /[\p{Script=Han}\p{Script=Hangul}]/u.test(value));
+  const operand = term => term && (term.exact || !reservedWord.test(term.value));
+  return terms.map(({ value, exact }, i) => {
+    // An unquoted AND between operands is redundant. Retain its spelling in compact queries.
+    if (!explicit && !exact && /^and$/iu.test(value) && operand(terms[i - 1]) && operand(terms[i + 1])) return value;
+    return exact ? `"${value}"` : valueText(value);
+  }).join(explicit ? " AND " : " ");
+}
 
 function filterNode(filter, resolved) {
   const matches = resolved?.matches || [], title = filter.ref?.title || filter.value;
@@ -32,7 +63,7 @@ function filterNode(filter, resolved) {
 export function expressionText(node, withNegation = true) {
   if (!node) return "";
   let text;
-  if (node.tag) text = `${node.tag}=(${node.raw ? node.values.join(" AND ") : node.values.map(value => node.exact ? `"${value}"` : valueText(value)).join(" OR ")})`;
+  if (node.tag) text = `${node.tag}=(${node.terms ? topicText(node.terms) : node.raw ? node.values.join(" AND ") : node.values.map(value => node.exact ? `"${value}"` : valueText(value)).join(" OR ")})`;
   else if (node.op === "NOT") text = `NOT (${expressionText(node.children[0], false)})`;
   else if (node.op === "AND") {
     const positive = node.children.filter(child => !child.negated), negative = node.children.filter(child => child.negated);
@@ -88,12 +119,13 @@ function portableNegation(tree) {
 function validate(node, parentPositive = false, parentNonYear = false) {
   if (!node) return "没有可复制的 WoS 条件";
   if (node.tag) {
-    if (!node.values.length || node.values.some(value => !value.trim()) || node.valid === false) return "请先完成字段条件";
-    if (node.unsafeQuote) return "WoS 不支持安全复制包含双引号的字面值";
+    const terms = node.terms || node.values.map(value => ({ value, exact: node.exact }));
+    if (!terms.length || terms.some(({ value }) => !value.trim()) || node.valid === false) return "请先完成字段条件";
+    if (terms.some(({ value }) => value.includes('"'))) return "WoS 不支持安全复制包含双引号的字面值";
     if (!["TS", "TI", "AU", "ED", "PY", "SO", "PUBL", "AB", "DO"].includes(node.tag)) return "此字段没有 WoS 高级检索标签";
-    for (const value of node.values) {
+    for (const { value, exact } of terms) {
       if (node.tag === "PY" && !/^\d{4}(?:-\d{4})?$/u.test(value)) return "WoS 年份必须为四位年份或年份范围";
-      if (node.exact && /[*?$]/u.test(value)) return "WoS 无法按字面值检索通配符";
+      if (exact && /[*?$]/u.test(value)) return "WoS 无法按字面值检索通配符";
       if (/[*?$]/u.test(value)) {
         if (!/[a-z0-9]/iu.test(value)) return "请先完成字段条件";
         if (/[^\x20-\x7e]/u.test(value) || /[/@#.,:;!][*?$]/u.test(value)) return "该通配符位置不符合 WoS 规范";
@@ -122,20 +154,13 @@ function queryNode(node, filters, outline = false, negated = false, textTag = "T
     const filter = filters[node.filterIndex];
     return filter ? filterNode({ ...filter, negated: !!filter.negated !== negated }, filter.resolved) : null;
   }
-  if (typeof node.text === "string") return clause(outline ? "ZOTERO_OUTLINE_TEXT" : textTag, [node.text], {
-    exact: !!node.quoted, unsafeQuote: node.text.includes('"'), local: outline || textTag.startsWith("ZOTERO_"), negated,
-  });
+  if (typeof node.text === "string") return textClause(outline ? "ZOTERO_OUTLINE_TEXT" : textTag, { value: node.text, exact: !!node.quoted }, { negated });
   if (node.op === "NOT") return queryNode(node.children?.[0], filters, outline, !negated, textTag);
   if (node.op === "AND" || node.op === "OR") {
     const children = (node.children || []).map(child => queryNode(child, filters, outline, false, textTag)).filter(Boolean);
-    return children.length ? { ...group(node.op, children), ...(negated ? { negated: true } : {}) } : null;
+    return children.length ? { ...group(node.op, node.op === "AND" ? joinTextClauses(children) : children), ...(negated ? { negated: true } : {}) } : null;
   }
   return null;
-}
-
-function topicTree(text, tag = "TS") {
-  const quoted = new Set([...String(text).matchAll(/"((?:\\.|[^"\\])*)"/gu)].map(match => match[1].replace(/\\(["\\])/gu, "$1")));
-  return group("AND", tokenize(text).map(value => clause(tag, [value], { exact: quoted.has(value), unsafeQuote: value.includes('"'), local: tag.startsWith("ZOTERO_") })));
 }
 
 export function buildWosExpression(query, spec = {}, { scopeLabel = t("当前目录"), fulltext = false } = {}) {
@@ -144,13 +169,13 @@ export function buildWosExpression(query, spec = {}, { scopeLabel = t("当前目
   const textTag = spec.fields?.length === 1 ? textFields[spec.fields[0]] || "ZOTERO_TEXT" : spec.fields?.length && !spec.fields.some(field => ["title", "creator", "date", "DOI", "abstractNote"].includes(field)) ? "ZOTERO_TEXT" : "TS";
   const outline = !query.scopedOutline && (query.mode === "outline" || query.kind === "outline"), outlineScope = spec.outlineSource || spec.outlineScope || query.outlineScope || { type: "all" };
   let words, incomplete = "";
-  try { words = tokenize(query.text || ""); } catch (error) { words = []; incomplete = error.message; }
+  try { words = tokenize(query.text || "", { withQuotes: true }); } catch (error) { words = []; incomplete = error.message; }
   if (outline || query.scopedOutline) {
     common.push(clause("ZOTERO_OUTLINE", [outlineScope.type === "pdf" ? outlineScope.title || t("当前 PDF") : t("所有 PDF")], { local: true }));
     if (outline && !query.queryTree && query.text?.trim()) common.push(incomplete ? clause("ZOTERO_OUTLINE_TEXT", [query.text.trim()], { local: true })
-      : { tag: "ZOTERO_OUTLINE_TEXT", values: [words.map(valueText).join(" AND ")], raw: true, local: true });
+      : { tag: "ZOTERO_OUTLINE_TEXT", values: [words.map(({ value }) => valueText(value)).join(" AND ")], raw: true, local: true });
   }
-  if (!query.queryTree && !outline && words.length && query.mode !== "directories") common.push(topicTree(query.text, textTag));
+  if (!query.queryTree && !outline && words.length && query.mode !== "directories") common.push(group("AND", joinTextClauses(words.map(term => textClause(textTag, term)))));
   if (!outline && incomplete) common.push(clause("ZOTERO_TEXT", [query.text], { local: true }));
   if (query.mode === "directories" && !filters.length) common.push(clause("ZOTERO_DIR", [query.text || t("全部目录")], { local: true }));
   if (query.kind === "tabs") common.push(clause("ZOTERO_TABS", [t("已打开")], { local: true }));
