@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { element, installStyle } from "./dom.mjs";
+import { element, icon, installStyle } from "./dom.mjs";
 import { parseShortcut, findShortcutConflicts, shortcutFromEvent, shortcutLabel, shiftedKeys } from "./keys.mjs";
 import { keyAttributes, nativeShortcut } from "./window-keys.mjs";
 import { hotkeyFromShortcut } from "./global-hotkey.mjs";
@@ -336,7 +336,7 @@ const descriptions = {
   defaultScope: "默认搜索范围", recursive: "包含子文件夹", locationsVisible: "结果中显示的文件夹路径数量",
   restoreQuery: "恢复上次查询", preview: "默认展开预览", theme: "主题", density: "列表密度",
   clipboardSearch: "使用最近复制的文字", clipboardSeconds: "复制后有效时长（秒）",
-  language: "语言", fontSize: "字号", width: "最大宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
+  language: "界面语言", fontSize: "字号", width: "最大宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
   citationStyle: "默认 CSL", citationFont: "引用字体", citationFontSize: "引用字号（pt）", citationLocale: "引用语言",
   syncEnabled: "启用 WebDAV 自动同步", syncSettings: "同步插件配置", syncInterval: "后台检查间隔（秒）", davURL: "WebDAV 地址", davUsername: "用户名",
 };
@@ -351,34 +351,60 @@ export function renderPreferences(win, app) {
   installStyle(doc, app.prefs);
   const status = element(doc, "p", { class: "qs-pref-status", role: "status", "aria-live": "polite" });
   const say = (text, error = false) => { localize(status, { text }); status.classList.toggle("error", error); };
-  root.append(element(doc, "header", { class: "qs-pref-title" }, [element(doc, "img", { src: "chrome://quickswitcher/content/icon.svg", alt: "", width: 34, height: 34 }),
-    element(doc, "div", {}, [element(doc, "h2", { text: "Zotero Quick Switcher" }), element(doc, "p", { class: "qs-pref-desc", l10n: { text: "快速找到文献，看清匹配原因与所属文件夹。" } })])]));
-  const nav = element(doc, "div", { class: "qs-pref-nav", role: "tablist" });
-  root.append(nav);
+  const header = element(doc, "header", { class: "qs-pref-header" }, [
+    element(doc, "div", { class: "qs-pref-title" }, [
+      element(doc, "span", { class: "qs-pref-badge" }, [element(doc, "img", { src: "chrome://quickswitcher/content/icon.svg", alt: "", width: 34, height: 34 })]),
+      element(doc, "div", {}, [element(doc, "h1", { text: "Zotero Quick Switcher" }),
+        element(doc, "p", { class: "qs-pref-desc", l10n: { text: "快速找到文献，看清匹配原因与所属文件夹。" } })]),
+    ]),
+  ]);
+  const nav = element(doc, "div", { class: "qs-pref-nav", role: "tablist", "aria-label": "Zotero Quick Switcher" });
+  root.append(header, nav);
   const panels = [];
+  const selectTab = index => {
+    for (const [i, [panel, button]] of panels.entries()) {
+      panel.hidden = i !== index; button.tabIndex = i === index ? 0 : -1;
+      button.setAttribute("aria-selected", String(i === index));
+    }
+  };
   const addPanel = (id, title) => {
-    const panel = element(doc, "section", { id: `qs-pref-${id}`, role: "tabpanel", hidden: panels.length > 0 });
-    const button = element(doc, "button", { type: "button", role: "tab", "aria-selected": String(!panels.length), "aria-controls": panel.id, l10n: { text: title },
-      onclick: () => {
-        for (const [p, b] of panels) { p.hidden = p !== panel; b.setAttribute("aria-selected", String(b === button)); }
+    const index = panels.length, tabID = `qs-tab-${id}`;
+    const panel = element(doc, "section", { id: `qs-pref-${id}`, role: "tabpanel", "aria-labelledby": tabID });
+    const button = element(doc, "button", { type: "button", id: tabID, role: "tab", "aria-controls": panel.id, l10n: { text: title },
+      onclick: () => selectTab(index), onkeydown: event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const count = panels.length;
+        const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault(); selectTab(next); panels[next][1].focus();
       } });
     nav.append(button); root.append(panel); panels.push([panel, button]); return panel;
   };
-  // Groups are divs: native checks resolve a control's tab panel with closest("section").
+  // Keep the tab panel as the nearest section for native preference lookups.
+  const symbols = { items: "search", fields: "filter", directories: "folder", citations: "citation", rules: "types", look: "display", panel: "preview", connection: "link" };
   const section = (panel, title, mode, description) => {
-    const heading = element(doc, "h3", { id: `qs-pref-heading-${panel.id.slice(8)}-${panel.children.length}`, l10n: { text: title } });
-    const group = element(doc, "div", { class: "qs-pref-section", role: "group", "aria-labelledby": heading.id, "data-qs-pref-mode": mode },
-      [heading, description ? element(doc, "p", { class: "qs-pref-desc", l10n: { text: description } }) : null]);
-    panel.append(group); return group;
+    const heading = element(doc, "h2", { id: `qs-pref-heading-${mode}` }, [icon(doc, symbols[mode] || mode), element(doc, "span", { l10n: { text: title } })]);
+    const group = element(doc, "div", { class: "qs-pref-group", role: "group", "aria-labelledby": heading.id, "data-qs-pref-mode": mode });
+    panel.append(element(doc, "div", { class: "qs-pref-section" }, [heading,
+      description ? element(doc, "p", { class: "qs-pref-desc", l10n: { text: description } }) : null, group]));
+    return group;
   };
-  const option = (parent, control, note) => parent.append(element(doc, "div", { class: "qs-pref-option" },
-    [control, note ? element(doc, "p", { class: "qs-pref-help", l10n: { text: note } }) : null]));
+  const option = (parent, caption, input, note) => {
+    const label = element(doc, "span", { l10n: { text: caption } });
+    if (note) {
+      const id = `qs-${input.dataset.pref}`;
+      label.setAttribute("id", `${id}-label`);
+      if (!input.hasAttribute("aria-label")) input.setAttribute("aria-labelledby", label.id);
+      input.setAttribute("aria-describedby", `${id}-help`);
+    }
+    parent.append(element(doc, "label", { class: "qs-pref-option" }, [element(doc, "span", {}, [label,
+      note ? element(doc, "span", { class: "qs-pref-help", id: input.getAttribute("aria-describedby"), l10n: { text: note } }) : null]), input]));
+  };
   const field = (panel, name, note) => {
     const value = app.prefs.get(name), global = name === "globalShortcut";
     const mode = panel.getAttribute("data-qs-pref-mode");
     const caption = ["tabs", "outline", "directories", "commands"].includes(mode) ? name.endsWith("Shortcut") ? "快捷键" : name.endsWith("Prefix") ? "引导符" : descriptions[name]
       : ["fields", "scope"].includes(mode) ? descriptions[name].replace(/引导符$/u, "") : descriptions[name];
-    const text = element(doc, "span", { l10n: { text: caption } });
     let input;
     if (choices[name]) {
       input = doc.createXULElement("menulist");
@@ -393,7 +419,7 @@ export function renderPreferences(win, app) {
       input.value = value;
     } else {
       input = element(doc, "input", { "data-pref": name, type: typeof value === "boolean" ? "checkbox" : numeric[name] ? "number" : name === "highlightColor" ? "color" : "text" });
-      if (typeof value === "boolean") input.checked = value;
+      if (typeof value === "boolean") { input.checked = value; input.setAttribute("role", "switch"); }
       else input.value = prefixNames.includes(name) ? value === " " ? "Space" : value === "\t" ? "Tab" : value : value;
       if (numeric[name]) { input.min = numeric[name][0]; input.max = numeric[name][1]; }
     }
@@ -454,12 +480,13 @@ export function renderPreferences(win, app) {
       try { save(typeof value === "boolean" ? input.checked : numeric[name] ? Number(input.value) : input.value); }
       catch (error) { say(error.message, true); }
     });
-    const toggle = typeof value === "boolean";
-    option(panel, element(doc, "label", { class: toggle ? "qs-pref-check" : "qs-pref-field" }, toggle ? [input, text] : [text, input]), note);
+    option(panel, caption, input, note);
     return input;
   };
-  const actionFields = (group, mode) => {
-    group.append(element(doc, "p", { class: "qs-pref-subhead", l10n: { text: "回车动作" } }));
+  field(header, "language");
+  const actionFields = (parent, mode) => {
+    const group = element(doc, "details", { class: "qs-pref-disclosure" }, [element(doc, "summary", { l10n: { text: "回车动作" } })]);
+    parent.append(group);
     for (const key of ACTION_KEYS) {
       const caption = ({ enter: "Enter", shift: "Shift+Enter", ctrl: (Zotero.isMac ? "Cmd" : "Ctrl") + "+Enter", alt: "Alt+Enter" })[key];
       const menu = doc.createXULElement("menulist"), popup = doc.createXULElement("menupopup");
@@ -477,7 +504,7 @@ export function renderPreferences(win, app) {
         } catch (error) { menu.qsRefresh(); say(error.message, true); }
       });
       menu.qsRefresh();
-      option(group, element(doc, "label", { class: "qs-pref-field" }, [element(doc, "span", { text: caption }), menu]));
+      option(group, caption, menu);
     }
     group.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "每个组合执行一个动作，可留空；多个组合可用同一动作。" } }));
   };
@@ -489,9 +516,8 @@ export function renderPreferences(win, app) {
   field(items, "advancedShortcut"); field(items, "defaultScope");
   field(items, "recursive", "限定当前目录时一并检索子文件夹。");
   field(items, "restoreQuery", "打开启动器时填入上次的查询。");
-  const clipboard = element(doc, "div", { class: "qs-pref-clipboard" }); items.append(clipboard);
-  field(clipboard, "clipboardSearch"); field(clipboard, "clipboardSeconds");
-  items.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "打开检索时以灰色显示近期复制的文字；Enter 或空格确认，其他按键清除。未确认的文字不保存到查询历史。" } }));
+  field(items, "clipboardSearch", "打开检索时以灰色显示近期复制的文字；Enter 或空格确认，其他按键清除。未确认的文字不保存到查询历史。");
+  field(items, "clipboardSeconds");
   actionFields(items, "items");
   const filters = section(search, "筛选引导符", "fields", "点击后录入字符。Tab 跳出条件，Esc 取消。");
   for (const name of ["authorPrefix", "tagPrefix", "yearPrefix", "venuePrefix", "typePrefix"]) field(filters, name);
@@ -516,7 +542,8 @@ export function renderPreferences(win, app) {
       input => { app.prefs.set("sources", { ...app.prefs.get("sources"), [key]: input.checked }); say("设置已保存"); });
   }
   sources.append(checks);
-  const citations = section(addPanel("citations", "引用复制"), "引用复制", "citations", "Ctrl/Cmd+C 复制 PDF；Ctrl/Cmd+Shift+A 复制引文；Ctrl/Cmd+Shift+C 复制参考文献。支持多选。面板中可临时切换 CSL。");
+  const citationPanel = addPanel("citations", "引用复制");
+  const citations = section(citationPanel, "引用复制", "citations", "Ctrl/Cmd+C 复制 PDF；Ctrl/Cmd+Shift+A 复制引文；Ctrl/Cmd+Shift+C 复制参考文献。支持多选。面板中可临时切换 CSL。");
   field(citations, "citationFont");
   const fontSize = field(citations, "citationFontSize", "填 20 表示 20 pt。字体和字号都留空时，不覆盖 CSL 样式。要应用自定义字体或字号，粘贴时选择「保留源格式」。");
   fontSize.setAttribute("inputmode", "decimal");
@@ -543,14 +570,15 @@ export function renderPreferences(win, app) {
   defaultStyle.setAttribute("data-pref", "citationStyle");
   defaultStyle.qsRefresh = () => populate(defaultStyle, app.prefs.get("citationStyle"), "跟随 Zotero 快速复制");
   defaultStyle.qsRefresh();
-  option(citations, element(doc, "label", { class: "qs-pref-field" }, [element(doc, "span", { l10n: { text: "默认 CSL" } }), defaultStyle]));
+  option(citations, "默认 CSL", defaultStyle);
   const slideStyles = element(doc, "ul", { class: "qs-slide-styles" });
   for (const [label, url] of [
     ["Achuan-2：PPT Ref（题名和 DOI 有多种组合）", "https://www.achuan-2.top/post/zotero-gun-format-for-ppt-reference-literature-1usphn.html"],
     ["BIO-SPRING：第一作者、期刊、年份", "https://bio-spring.top/post/2016/10/25/2016-10-25-zotero-author-journal-year-style/"],
   ]) slideStyles.append(element(doc, "li", {}, [element(doc, "a", { href: url, l10n: { text: label }, onclick: event => { event.preventDefault(); Zotero.launchURL(url); } })]));
-  citations.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "PowerPoint 推荐样式：在 Zotero 中安装后，可在应用规则里选用。" } }), slideStyles);
-  const ruleList = element(doc, "div", { class: "qs-csl-rules" }); citations.append(ruleList);
+  citations.append(element(doc, "details", { class: "qs-pref-disclosure" }, [element(doc, "summary", { l10n: { text: "PowerPoint 推荐样式：在 Zotero 中安装后，可在应用规则里选用。" } }), slideStyles]));
+  const applications = section(citationPanel, "应用规则", "rules", "按唤起前的应用选择 CSL。Windows 填 powerpnt.exe 或 winword.exe；macOS 填 Microsoft PowerPoint 或 Microsoft Word。无法识别时用默认格式。");
+  const ruleList = element(doc, "div", { class: "qs-csl-rules" }); applications.append(ruleList);
   const renderRules = () => {
     ruleList.replaceChildren();
     const rules = app.prefs.get("citationRules");
@@ -564,12 +592,12 @@ export function renderPreferences(win, app) {
       } })]));
     }
   };
-  citations.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "按唤起前的应用选择 CSL。Windows 填 powerpnt.exe 或 winword.exe；macOS 填 Microsoft PowerPoint 或 Microsoft Word。无法识别时用默认格式。" } }),
+  applications.append(element(doc, "div", { class: "qs-pref-tools" }, [
     element(doc, "button", { type: "button", l10n: { text: "添加应用规则" }, onclick: () => {
       if (!visibleStyles.length) { say("先在 Zotero 中安装 CSL 样式", true); return; }
       const rules = app.prefs.get("citationRules"); let index = 1; while (rules.some(rule => rule.app === `app-${index}`)) index++;
       app.prefs.set("citationRules", [...rules, { app: `app-${index}`, styleID: visibleStyles[0].styleID }]); renderRules();
-    } }));
+    } })]));
   renderRules();
   app.clipboard?.styles().then(styles => { if (!root.isConnected) return; visibleStyles = styles; defaultStyle.qsRefresh(); renderRules(); }).catch(error => say(error.message, true));
   const switching = addPanel("switch", "切换");
@@ -581,7 +609,7 @@ export function renderPreferences(win, app) {
   field(section(addPanel("commands", "命令"), "命令面板", "commands"), "commandShortcut", "@：选择 Zotero 或插件 · Enter：执行命令 · Tab：跳出来源");
   const appearance = addPanel("appearance", "外观");
   const look = section(appearance, "界面", "look");
-  for (const name of ["language", "theme", "density", "fontSize", "highlightColor"]) field(look, name);
+  for (const name of ["theme", "density", "fontSize", "highlightColor"]) field(look, name);
   const size = section(appearance, "面板", "panel", "尺寸按当前窗口计算，默认宽 62%、高 80%。预览计入上限。");
   for (const name of ["width", "height", "preview"]) field(size, name);
   const sync = addPanel("sync", "WebDAV 同步");
@@ -590,7 +618,7 @@ export function renderPreferences(win, app) {
   const connection = section(sync, "连接", "connection");
   const connectionFields = [field(connection, "davURL"), field(connection, "davUsername")];
   const credential = element(doc, "input", { type: "password", autocomplete: "new-password", l10n: { placeholder: "输入后自动保存", "aria-label": "WebDAV 凭据" } });
-  option(connection, element(doc, "label", { class: "qs-pref-field" }, [element(doc, "span", { l10n: { text: "凭据" } }), credential]));
+  option(connection, "凭据", credential);
   let timer, draftRevision = 0, dirty = false, composing = false, credentialWork = Promise.resolve(true);
   const flushCredential = () => {
     win.clearTimeout(timer);
@@ -653,7 +681,7 @@ export function renderPreferences(win, app) {
     if (!ruleList.contains(doc.activeElement)) renderRules();
   };
   const syncStatus = element(doc, "p", { class: "qs-sync-state", l10n: { text: app.sync?.status?.message || "布局首先保存在本机" } });
-  connection.append(element(doc, "button", { type: "button", l10n: { text: "检查连接并同步" }, onclick: async () => {
+  connection.append(element(doc, "div", { class: "qs-pref-tools" }, [element(doc, "button", { type: "button", class: "qs-primary", l10n: { text: "检查连接并同步" }, onclick: async () => {
     try {
       const connection = connectionFields.map(input => [input.dataset.pref, validatePreference(input.dataset.pref, input.value)]);
       if (connection.some(([name, value]) => app.prefs.get(name) !== value)) app.prefs.apply(connection);
@@ -661,12 +689,13 @@ export function renderPreferences(win, app) {
       await app.sync.testConnection(); await app.sync.sync(); localize(syncStatus, { text: app.sync.status.message || "同步完成" });
     }
     catch (error) { localize(syncStatus, { text: app.sync?.status?.message || "连接检查失败" }); say(error.message, true); }
-  } }), syncStatus);
+  } }), syncStatus]));
   connection.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "凭据保存在本机安全存储，留空保留已有凭据。配置同步包含快捷键、引导符、检索、引用和外观；连接信息、全局快捷键和查询历史留在本机。" } }));
   const tools = element(doc, "div", { class: "qs-pref-actions" });
   for (const [text, handler] of [["导出配置", () => app.configFile(win, "export")], ["导入配置", () => app.configFile(win, "import")], ["恢复默认设置", () => app.prefs.reset()]]) {
     tools.append(element(doc, "button", { type: "button", l10n: { text }, onclick: async () => { try { await handler(); say("操作完成；重新进入此面板可查看更新后的值"); } catch (error) { say(error.message, true); } } }));
   }
+  selectTab(0);
   root.append(tools, status);
   if (app.prefs.errors.get("inputMigration")) say(t("输入配置需要修复：{error}", { error: app.prefs.errors.get("inputMigration") }), true);
   else if (app.prefs.errors.size) say("部分设置无法读取，正在使用默认值。重新保存相关设置即可修复。", true);

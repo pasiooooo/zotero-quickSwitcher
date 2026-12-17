@@ -33,6 +33,11 @@ const icons = {
   settings: "m10 3-.7 3-2.1 1.2-2.9-.9-2 3.4 2.2 2.1v2.4l-2.2 2.1 2 3.4 2.9-.9 2.1 1.2.7 3h4l.7-3 2.1-1.2 2.9.9 2-3.4-2.2-2.1v-2.4l2.2-2.1-2-3.4-2.9.9L14.7 6 14 3h-4ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
   back: "m14 6-6 6 6 6",
   commands: "m4 6 5 6-5 6M12 18h8M12 6h8",
+  sync: "M20 10a8 8 0 0 0-14-5L3 8m0-5v5h5M4 14a8 8 0 0 0 14 5l3-3m0 5v-5h-5",
+  link: "m9 15 6-6m-5-2 3-3a5 5 0 0 1 7 7l-3 3M7 10l-3 3a5 5 0 0 0 7 7l3-3",
+  display: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 21h8M12 18v3",
+  scope: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM12 2v5m0 10v5M2 12h5m10 0h5",
+  filter: "M3 5h18l-7 8v6l-4 2v-8Z",
 };
 
 const nativeIcons = new Map();
@@ -50,7 +55,7 @@ export function itemTypeIcon(doc, type, theme = "auto") {
 
 export function icon(doc, name) {
   const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "qs-icon" })) svg.setAttribute(key, value);
+  for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "qs-icon" })) svg.setAttribute(key, value);
   const path = doc.createElementNS(svg.namespaceURI, "path"); path.setAttribute("d", icons[name] || icons.search); svg.append(path);
   return svg;
 }

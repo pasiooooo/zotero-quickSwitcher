@@ -12,6 +12,54 @@ async function settings(t, isMac) {
   return fixture;
 }
 
+test("the settings header keeps a single, working language menu above all six panels", t => {
+  const { root, field, all, fire, app } = preferenceFixture(t);
+  const [header] = root.querySelectorAll("header"), language = field("language");
+  assert.deepEqual(all().filter(node => node.dataset.pref === "language"), [language]);
+  assert.ok(header.querySelectorAll("menulist").includes(language));
+  assert.equal(language.getAttribute("native"), "true");
+  const tabs = all().filter(node => node.getAttribute("role") === "tab");
+  assert.equal(tabs.length, 6);
+  fire(tabs.at(-1), "click");
+  language.value = "en-US"; fire(language, "command");
+  assert.equal(app.prefs.get("language"), "en-US");
+  assert.equal(tabs.at(-1).getAttribute("aria-selected"), "true");
+});
+
+test("settings tabs pair names with panels and move keyboard focus with selection", t => {
+  const { all, win, press, fire } = preferenceFixture(t);
+  const tabs = all().filter(node => node.getAttribute("role") === "tab");
+  for (const tab of tabs) tab.focus = () => { win.document.activeElement = tab; };
+  const check = active => {
+    for (const tab of tabs) {
+      const panel = win.document.getElementById(tab.getAttribute("aria-controls"));
+      assert.ok(tab.id); assert.equal(panel.getAttribute("aria-labelledby"), tab.id);
+      assert.equal(tab.getAttribute("aria-selected"), String(tab === active));
+      assert.equal(tab.tabIndex, tab === active ? 0 : -1);
+      assert.equal(!!panel.hidden, tab !== active);
+    }
+  };
+  tabs[0].focus(); check(tabs[0]);
+  for (const [key, index] of [["ArrowLeft", -1], ["ArrowRight", 0], ["End", -1], ["Home", 0], ["ArrowRight", 1]]) {
+    assert.ok(press(win.document.activeElement, { key }).defaultPrevented);
+    assert.equal(win.document.activeElement, tabs.at(index)); check(tabs.at(index));
+  }
+  fire(tabs[3], "click"); check(tabs[3]);
+});
+
+test("setting switches retain check state, descriptions and independent source checkboxes", t => {
+  const { field, all, fire, app, win } = preferenceFixture(t);
+  const recursive = field("recursive");
+  assert.equal(recursive.getAttribute("role"), "switch");
+  const help = win.document.getElementById(recursive.getAttribute("aria-describedby"));
+  assert.ok(help?.textContent);
+  recursive.checked = false; fire(recursive, "change");
+  assert.equal(app.prefs.get("recursive"), false);
+  const sources = all().filter(node => node.dataset.source || node.dataset.field);
+  assert.equal(sources.length, 10);
+  assert.ok(sources.every(node => node.getAttribute("type") === "checkbox" && !node.hasAttribute("role")));
+});
+
 test("the actual macOS global-shortcut recorder keeps physical Control and Command distinct", async t => {
   const fixture = await settings(t, true), input = fixture.field("globalShortcut");
   assert.ok(!input.disabled);

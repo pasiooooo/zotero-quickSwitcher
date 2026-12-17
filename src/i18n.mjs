@@ -94,7 +94,7 @@ export const english = Object.freeze({
   "Enter PDF · Ctrl+Enter 目录 · Shift+Enter 新窗口 · Alt+Enter DOI/URL · Tab 跳出条件": "Enter PDF · Ctrl+Enter collection · Shift+Enter new window · Alt+Enter DOI/URL · Tab leave scope",
   "WoS 主题通配符需要至少三个连续字符": "WoS topic wildcards need at least three consecutive characters",
   "跟随 Zotero": "Follow Zotero",
-  "语言": "Language",
+  "语言": "Language", "界面语言": "Interface language", "应用规则": "Application rules",
   "目录": "Collection", "作者": "Author", "年份": "Year", "出版来源": "Publication source", "条目类型": "Item type",
   "大纲引导符": "Outline prefix", "大纲快捷键": "Outline shortcut", "PDF 大纲": "PDF outline",
   "{scope} · {count} 个匹配": "{scope} · {count} matches",

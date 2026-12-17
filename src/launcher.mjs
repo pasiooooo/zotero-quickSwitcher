@@ -189,8 +189,8 @@ export class Launcher {
     const actions = h(doc, "div", { class: "qs-actions" }, [this.sourceButton, this.previewButton, this.showAll, this.save,
       button("settings", "设置", () => this.app.openPreferences(this.win))]);
     const footerTools = h(doc, "div", { class: "qs-footer-tools" }, [this.selectionBar, this.createCollectionButton, this.copyControls, actions]);
-    footer.append(footnote, footerTools);
-    this.dialog.append(searchline, this.filterSummary, this.sources, this.advanced, this.status, this.body, footer, this.feedback);
+    footer.append(footnote, footerTools, this.feedback);
+    this.dialog.append(searchline, this.filterSummary, this.sources, this.advanced, this.status, this.body, footer);
     this.root.append(this.dialog, this.tooltip); doc.documentElement.append(this.root);
     this.root.addEventListener("mouseover", event => this.showTooltip(event.target));
     this.root.addEventListener("mouseout", () => { this.tooltip.hidden = true; });
