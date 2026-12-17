@@ -353,7 +353,7 @@ export function renderPreferences(win, app) {
   const say = (text, error = false) => { localize(status, { text }); status.classList.toggle("error", error); };
   const header = element(doc, "header", { class: "qs-pref-header" }, [
     element(doc, "div", { class: "qs-pref-title" }, [
-      element(doc, "span", { class: "qs-pref-badge" }, [element(doc, "img", { src: "chrome://quickswitcher/content/icon.svg", alt: "", width: 34, height: 34 })]),
+      element(doc, "img", { class: "qs-pref-badge", src: "chrome://quickswitcher/content/icon.svg", alt: "", width: 40, height: 40 }),
       element(doc, "div", {}, [element(doc, "h1", { text: "Zotero Quick Switcher" }),
         element(doc, "p", { class: "qs-pref-desc", l10n: { text: "快速找到文献，看清匹配原因与所属文件夹。" } })]),
     ]),

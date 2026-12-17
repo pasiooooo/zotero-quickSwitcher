@@ -264,8 +264,7 @@ mark[data-qs-mark] { padding: 0; }
 .qs-pref-header, .qs-pref-title, .qs-pref-tools, .qs-pref-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .qs-pref-header { gap: 14px; justify-content: space-between; margin-bottom: 16px; }
 .qs-pref-title { gap: 12px; flex-wrap: nowrap; flex: 1 1 270px; }
-.qs-pref-badge { width: 40px; height: 40px; flex: none; display: grid; place-items: center; background: linear-gradient(#53acff, #0767df); border-radius: 12px; }
-.qs-pref-badge img { filter: brightness(0) invert(1); }
+.qs-pref-badge { flex: none; }
 .qs-pref-title h1 { color: inherit; font: 650 20px/1.32 system-ui, sans-serif; letter-spacing: -.018em; margin: 0; }
 .qs-prefs .qs-pref-desc, .qs-prefs .qs-pref-help, .qs-prefs .qs-sync-state { color: var(--qs-muted); font-size: 12px; line-height: 1.5; margin: 0; }
 .qs-prefs .qs-pref-option { display: flex; align-items: center; gap: 8px 16px; margin: 0; min-width: 0; font: inherit; color: inherit; white-space: normal; }
