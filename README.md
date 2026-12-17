@@ -10,9 +10,9 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 [安装](#install-zh) · [快速上手](#start-zh) · [检索语法](#syntax-zh) · [设置与同步](#sync-zh) · [开发](#dev-zh)
 
-![输入「树冠」并限定 2025 年；第一篇文献同时属于「街道树木」和「阅读清单」。](docs/demo/search-zh.png)
+![检索 canopy 并限定 2025 年，三篇论文中已勾选前两篇。第三篇同时属于「树冠测绘」和「组会讨论」。](docs/demo/search-zh.png)
 
-两张演示图中的文献、作者和目录均为虚构。
+图中三篇论文随机抽自 Crossref 检索结果，按顺序可查看 [Velasquez-Camacho 等](https://doi.org/10.1016/j.ufug.2025.129117)、[Fu 等](https://doi.org/10.1016/j.scs.2025.106857) 和 [Olson 等](https://doi.org/10.1016/j.compag.2025.110200) 的论文。目录和归档方式仅作演示。
 
 ### 功能
 
@@ -42,7 +42,7 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 ### 快速上手
 
-按 `Alt+O`。空输入显示最近阅读；输入关键词搜索当前文库，例如 `树冠 :(2025)`。用 `↓` 进入结果，也可用 `Alt+↑`、`Alt+↓` 选中文献。按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页；没有阅读附件时，在文库中选中条目。`Esc` 关闭面板。
+按 `Alt+O` 打开检索面板。留空可查看最近阅读，输入 `canopy :(2025)` 可在当前文库中查找含有 canopy 的 2025 年文献。用 `↓` 进入结果，也可用 `Alt+↑`、`Alt+↓` 选中文献。按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页，没有阅读附件时在文库中选中条目。`Esc` 关闭面板。
 
 光标在输入框、当前停在首条结果时，按 `↑` 调出上一条查询，再用 `↑`、`↓` 翻看历史。向下翻到头会回到这次的输入。本机保留最近 30 条文献查询，回调时一并恢复字段条件和已选范围。
 
@@ -92,9 +92,9 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 要把几篇文献放进同一目录，先勾选文献，再点击右下角带加号的文件夹。输入目录名或上级路径，多个词用空格隔开，必须全部匹配。按 `Enter` 加入选中的已有目录；输入新名称后按 `Ctrl/Cmd+Enter`，会在文库顶层新建目录并加入文献。只能选同一文库的普通目录。文献原有的归属不变，也不会重复加入。完成或按 `Esc` 取消后，回到原查询和选择。
 
 <details>
-<summary>示例：把两篇文献加入「河岸样地」</summary>
+<summary>把选中的两篇论文加入「组会讨论」</summary>
 
-![输入上级目录「城市观察」后，列表显示三个目录；已选中「河岸样地」，有两篇文献待加入。](docs/demo/file-zh.png)
+![输入上级目录「树冠研究」，选中「组会讨论」。右侧预览显示目录中原有的一篇论文，底部显示已选中两篇待加入。](docs/demo/file-zh.png)
 
 </details>
 
@@ -125,15 +125,15 @@ PPT CSL 推荐：
 
 | 默认引导符 | 条件 | 示例 |
 | --- | --- | --- |
-| `@` | 作者或其他创建者 | `@(linxiaohe)` |
+| `@` | 作者或其他创建者 | `@(Olson)` |
 | `#` | Zotero 条目标签 | `#(待读)` |
-| `/` | 目录、文库、保存搜索或 RSS | `/(街道树木)` |
+| `/` | 目录、文库、保存搜索或 RSS | `/(树冠测绘)` |
 | `:` | 年份 | `:(2024 OR 2025)` |
-| `!` | 期刊、出版来源或出版社 | `!(城市样刊)` |
+| `!` | 期刊、出版来源或出版社 | `!("Sustainable Cities and Society")` |
 | `%` | 条目类型 | `%(journalArticle)` |
 | `'` | PDF 大纲标题 | `'(Methods)` |
 | `;` | 已打开标签页中的文献 | `;(*)` |
-| `>` | 开头限定当前目录 | `>树冠` |
+| `>` | 开头限定当前目录 | `>canopy` |
 | 空格 | 本次检索启用全部字段和正文来源 | 先按一次空格，再输入关键词 |
 
 输入引导符会出现条件块和候选列表。`Enter` 选定候选，`Tab` 离开当前块继续输入；相邻的条件块之间可以不加空格。引导符可在设置中修改，目录、大纲和标签页的引导符随对应快捷键的主键变化。
@@ -143,10 +143,10 @@ PPT CSL 推荐：
 多个关键词默认同时匹配。要组合布尔条件，请用大写的 `AND`、`OR`、`NOT` 和括号。小写或混合大小写的 `and`、`or`、`not` 仍是关键词，例如 `Earthquakes and Friction Laws`。双引号保留完整短语或字段值，其中的大写运算符也按文字搜索。未加引号的条件支持 `*` 和 `?`。要搜索引导符或括号本身，在前面加反斜杠，如 `\@Draft`、`\(`。
 
 ```text
-树冠 "步行道温度"
-树冠 @(linxiaohe) :(2024 OR 2025)
-/(街道树木) AND /(阅读清单)
-(树冠 OR 河岸) NOT !(城市样刊)
+canopy "urban heat"
+canopy @(Olson) :(2024 OR 2025)
+/(树冠测绘) AND /(组会讨论)
+(canopy OR photogrammetry) NOT !("Sustainable Cities and Society")
 ```
 
 #### 结果与预览
@@ -159,7 +159,7 @@ PPT CSL 推荐：
 
 #### Web of Science 检索式
 
-按默认设置，`Earthquakes and Friction Laws` 可复制为 `TS=(Earthquakes and Friction Laws)`，`树冠 :(2025)` 可复制为 `(TS=(树冠) AND PY=(2025))`。需要在 WoS 中匹配完整题名时，可给题名加双引号。导出会略去 Zotero 标签、目录、标签页和大纲等本地条件，并保留其余条件的布尔分组。只有年份或表达式无法安全转换时，面板会说明原因，不覆盖剪贴板。WoS 的收录范围和匹配规则与本机文库不同，结果不一定相同。
+按默认设置，`Earthquakes and Friction Laws` 可复制为 `TS=(Earthquakes and Friction Laws)`，`canopy :(2025)` 可复制为 `(TS=(canopy) AND PY=(2025))`。需要在 WoS 中匹配完整题名时，可给题名加双引号。导出会略去 Zotero 标签、目录、标签页和大纲等本地条件，并保留其余条件的布尔分组。只有年份或表达式无法安全转换时，面板会说明原因，不覆盖剪贴板。WoS 的收录范围和匹配规则与本机文库不同，结果不一定相同。
 
 ### 高级搜索与保存搜索
 
@@ -220,9 +220,9 @@ Zotero Quick Switcher is a keyboard launcher for Zotero 10. Use one panel to fin
 
 [Installation](#install-en) · [Quick start](#start-en) · [Search syntax](#syntax-en) · [Settings and sync](#sync-en) · [Development](#dev-en)
 
-![A search for “canopy” in 2025. The first paper belongs to both Street trees and Reading list.](docs/demo/search-en.png)
+![A search for canopy in 2025 returns three papers. The first two are selected. The third belongs to both Canopy mapping and Journal club.](docs/demo/search-en.png)
 
-The papers, authors and collections in both examples are fictional.
+The three papers were sampled at random from Crossref results. In the order shown, they are by [Velasquez-Camacho et al.](https://doi.org/10.1016/j.ufug.2025.129117), [Fu et al.](https://doi.org/10.1016/j.scs.2025.106857) and [Olson et al.](https://doi.org/10.1016/j.compag.2025.110200). The collections were created for this demo.
 
 ### Features
 
@@ -302,9 +302,9 @@ These shortcuts work in item search and in the tab, outline and collection switc
 To file several papers together, select them and click the folder with a plus sign at the bottom right. Type a collection name or part of its parent path. If you enter several words, all must match. Press `Enter` to add the papers to the highlighted collection. To create a top-level collection, type its name and press `Ctrl/Cmd+Enter`. The picker accepts regular collections in the same library only. Filing keeps the papers’ existing memberships and doesn’t add duplicates. Finishing or cancelling with `Esc` returns you to your search and selection.
 
 <details>
-<summary>Example: filing two papers in River plots</summary>
+<summary>File the two selected papers in Journal club</summary>
 
-![Three collections match the parent name City Atlas. River plots is highlighted and two papers are ready to file.](docs/demo/file-en.png)
+![Filtering by the parent collection Canopy studies with Journal club highlighted. The preview shows one paper already there and the footer shows two selected for filing.](docs/demo/file-en.png)
 
 </details>
 
@@ -335,11 +335,11 @@ By default, search covers titles, creators, years, DOIs, citation keys, tags and
 
 | Default prefix | Filter | Example |
 | --- | --- | --- |
-| `@` | Author or other creator | `@(linxiaohe)` |
+| `@` | Author or other creator | `@(Olson)` |
 | `#` | Zotero item tag | `#("to read")` |
-| `/` | Collection, library, saved search or RSS feed | `/("Street trees")` |
+| `/` | Collection, library, saved search or RSS feed | `/("Canopy mapping")` |
 | `:` | Year | `:(2024 OR 2025)` |
-| `!` | Journal, publication or publisher | `!("City Atlas Bulletin")` |
+| `!` | Journal, publication or publisher | `!("Sustainable Cities and Society")` |
 | `%` | Item type | `%(journalArticle)` |
 | `'` | PDF outline heading | `'(Methods)` |
 | `;` | Papers in open tabs | `;(*)` |
@@ -353,10 +353,10 @@ Type `#` to browse tags in the selected library or libraries. Press `Enter` on a
 All keywords must match by default. Use uppercase `AND`, `OR`, `NOT` and parentheses to combine conditions. Lowercase or mixed-case words stay literal, as in `Earthquakes and Friction Laws`. Double quotes preserve a phrase or field value and make uppercase operators literal too. Unquoted conditions accept `*` and `?`. To search for a prefix or parenthesis literally, escape it with a backslash, as in `\@Draft` or `\(`.
 
 ```text
-canopy "walking route temperature"
-canopy @(linxiaohe) :(2024 OR 2025)
-/("Street trees") AND /("Reading list")
-(canopy OR riverside) NOT !("City Atlas Bulletin")
+canopy "urban heat"
+canopy @(Olson) :(2024 OR 2025)
+/("Canopy mapping") AND /("Journal club")
+(canopy OR photogrammetry) NOT !("Sustainable Cities and Society")
 ```
 
 #### Results and previews
