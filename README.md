@@ -30,7 +30,7 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 
 ### 安装
 
-**Quick Switcher 0.3.2** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。使用 Zotero 11 时，请安装 0.3.2 或更新版本。详见[兼容性测试记录](docs/zotero-11-validation.md)。
+**Quick Switcher 0.3.3** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。使用 Zotero 11 时，请安装 0.3.2 或更新版本。详见[兼容性测试记录](docs/zotero-11-validation.md)。
 
 1. 在 [Releases][releases] 下载 `.xpi` 安装包。普通用户不需要下载源码 ZIP。
 2. 在 Zotero 打开「工具 → 插件」，点击齿轮，选择「从文件安装插件」，选中下载的 `.xpi`。
@@ -177,7 +177,9 @@ canopy @(Olson) :(2024 OR 2025)
 
 ### 设置与同步
 
-设置分为「检索」「引用复制」「切换」「命令」「外观」「WebDAV 同步」六页。可调整快捷键、默认范围、预览、面板大小、主题和高亮颜色。界面语言可跟随 Zotero，也可单独选 English 或简体中文。默认不会恢复上次查询；配置支持导入、导出和重置。
+设置分为「检索」「引用复制」「切换」「命令」「外观」「WebDAV 同步」六页。可调整快捷键、默认范围、预览、面板大小、主题和高亮颜色。默认不会恢复上次查询。配置支持导入、导出和重置。
+
+「界面语言」可选「跟随 Zotero」、English 或简体中文。切换语言时，「工具 → 插件」中的 Quick Switcher 描述也会立即更新。停用插件后，描述按 Zotero 的语言显示，重新启用后恢复你的选择。
 
 不配置 WebDAV 也能检索。需要跨设备同步时，在每台设备上分别填写地址、用户名和凭据。凭据存入本机安全存储，可单独关闭插件设置同步。
 
@@ -240,7 +242,7 @@ The three papers were sampled at random from Crossref results. In the order show
 
 ### Installation
 
-**Quick Switcher 0.3.2** supports **Zotero 10.0.7 and later 10.x versions, and Zotero 11.x**. For Zotero 11, install version 0.3.2 or later. See the [compatibility test report](docs/zotero-11-validation.md).
+**Quick Switcher 0.3.3** supports **Zotero 10.0.7 and later 10.x versions, and Zotero 11.x**. For Zotero 11, install version 0.3.2 or later. See the [compatibility test report](docs/zotero-11-validation.md).
 
 1. Download the `.xpi` file from [Releases][releases]. You don’t need the source ZIP to install the plugin.
 2. In Zotero, open **Tools → Plugins**, click the gear, choose **Install Plugin From File**, and select the `.xpi`.
@@ -387,7 +389,9 @@ Moving a saved search leaves its conditions and the papers it finds unchanged. T
 
 ### Settings and sync
 
-The settings tabs are **Search**, **Citations**, **Switchers**, **Commands**, **Appearance** and **WebDAV sync**. They cover shortcuts, default scope, previews, panel size, theme and highlight colors. The interface can follow Zotero’s language or use English or Simplified Chinese. Restoring the last query is off by default. You can import, export or reset your configuration.
+The settings tabs are **Search**, **Citations**, **Switchers**, **Commands**, **Appearance** and **WebDAV sync**. They cover shortcuts, default scope, previews, panel size, theme and highlight colors. Restoring the last query is off by default. You can import, export or reset your configuration.
+
+Set **Interface language** to **Follow Zotero**, **English** or **简体中文**. The Quick Switcher description under **Tools → Plugins** updates immediately. While the plugin is disabled, Zotero chooses the language. Re-enabling the plugin restores your choice.
 
 Search works without WebDAV. To sync across devices, enter the server URL, username and credentials on each device. The plugin keeps credentials in local secure storage. You can turn off settings sync separately.
 

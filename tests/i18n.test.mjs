@@ -2,6 +2,59 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { locale, t as text, itemTypeLabel, refreshTranslations } from "../src/i18n.mjs";
 import { preferenceFixture } from "./fixtures/preferences.mjs";
+import { bindAddonDescription } from "../src/addon-description.mjs";
+
+test("the plugin description uses the launcher language and refreshes only its own card", t => {
+  const { app } = preferenceFixture(t);
+  globalThis.Zotero.locale = "en-US";
+  const proto = { get description() { return "Native description"; } };
+  const addon = Object.assign(Object.create(proto), { id: "test-addon" });
+  const node = { textContent: "" };
+  const manager = {
+    viewerOriginalURI: "chrome://mozapps/content/extensions/aboutaddons.html",
+    document: { querySelector(selector) {
+      assert.equal(selector, "browser");
+      return { contentDocument: { querySelector(card) {
+        assert.equal(card, 'addon-card[addon-id="test-addon"] .addon-description');
+        return node;
+      } } };
+    } },
+  };
+  globalThis.Services.wm = { getEnumerator(type) {
+    assert.equal(type, "zotero:basicViewer");
+    return [{ closed: true }, { viewerOriginalURI: "about:blank" }, manager];
+  } };
+  const binding = bindAddonDescription(addon);
+  const english = addon.description;
+  assert.match(english, /Switch/);
+  app.prefs.set("language", "zh-CN");
+  binding.refresh();
+  const chinese = addon.description;
+  assert.match(chinese, /文献快切/);
+  assert.equal(node.textContent, chinese);
+  globalThis.Zotero.locale = "zh-CN";
+  app.prefs.set("language", "en-US");
+  binding.refresh();
+  assert.equal(node.textContent, english);
+  app.prefs.set("language", "auto");
+  binding.refresh();
+  assert.equal(node.textContent, chinese);
+  assert.equal(proto.description, "Native description");
+  binding.destroy();
+  assert.equal(Object.hasOwn(addon, "description"), false);
+  assert.equal(node.textContent, "Native description");
+});
+
+test("unloading leaves another description provider intact", () => {
+  assert.equal(bindAddonDescription(null), undefined);
+  assert.equal(bindAddonDescription(Object.freeze({})), undefined);
+  const addon = { id: "test-addon" };
+  const binding = bindAddonDescription(addon);
+  Object.defineProperty(addon, "description", { configurable: true, value: "Other provider" });
+  binding.destroy();
+  assert.equal(bindAddonDescription(addon), undefined);
+  assert.equal(addon.description, "Other provider");
+});
 
 test("language follows Zotero and supports explicit English/Chinese overrides", t => {
   const f = preferenceFixture(t); globalThis.Zotero.locale = "en-GB";

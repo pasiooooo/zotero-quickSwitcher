@@ -22,6 +22,7 @@ import { installStyle } from "./dom.mjs";
 import { filterMatches } from "./filter-match.mjs";
 import { savedSearchLocations } from "./location-tree.mjs";
 import { t, localize, refreshTranslations } from "./i18n.mjs";
+import { bindAddonDescription } from "./addon-description.mjs";
 
 class Application {
   constructor(data) {
@@ -50,6 +51,13 @@ class Application {
     await this.outline.init();
     this.config = await new ConfigStore({ prefs: this.prefs, deviceID: this.layout.deviceID,
       onChange: () => this.sync?.schedule(), onApplied: () => this.refreshPreferences() }).init();
+    try {
+      const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+      const addon = await AddonManager.getAddonByID(this.data.id);
+      if (this.stopped) return;
+      this.addonDescription = bindAddonDescription(addon);
+      this.addonDescription?.refresh();
+    } catch (error) { this.logError(error); }
     this.paneID = await Zotero.PreferencePanes.register({ pluginID: this.data.id, id: "quickswitcher-preferences",
       label: "Zotero Quick Switcher", image: "chrome://quickswitcher/content/icon.svg", src: "chrome://quickswitcher/content/preferences.xhtml",
       scripts: ["chrome://quickswitcher/content/preferences.js"], defaultXUL: true });
@@ -328,6 +336,7 @@ class Application {
     if (name === "clipboardSearch") this.clipboard.start();
     if (["recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes", "queryHistory", "clock", "deviceID"].includes(name)) return;
     if (name === "language") {
+      this.addonDescription?.refresh();
       this.search.metadataCache.clear();
       for (const win of Services.wm.getEnumerator(null)) refreshTranslations(win.document);
     }
@@ -774,6 +783,7 @@ class Application {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = (async () => {
       this.stopped = true;
+      this.addonDescription?.destroy();
       this.clipboard?.destroy();
       this.globalWindowWait?.cancel(); this.globalWindowWait = this.globalWindowPromise = null;
       if (this.globalWindow && !this.globalWindow.closed) this.globalWindow.close();

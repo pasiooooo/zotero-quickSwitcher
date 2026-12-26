@@ -48,6 +48,7 @@ async function run() {
       return app;
     };
     let app = QA.version && await runtime(QA.previous || QA.version);
+    const manager = QA.descriptionLocale && await openPluginManager(win, until);
     if (app) {
       check(app.data.version === (QA.previous || QA.version), "installed plugin version");
       if (QA.previous) {
@@ -58,6 +59,16 @@ async function run() {
         app = await runtime(QA.version);
         check((await AddonManager.getAddonByID(QA.id)).isActive, "upgrade without restart");
       }
+    }
+    if (manager) {
+      await stage("plugin description");
+      try {
+        await checkAddonDescription({ app, win, report, check, until, runtime, AddonManager, cardText: manager.cardText });
+      } finally { manager.viewer.close(); }
+      check(!report.errors.length, "no plugin errors");
+      report.pass = true;
+      report.stage = "done";
+      return;
     }
     await stage("fixtures");
     const lib = Zotero.Libraries.userLibraryID;
@@ -481,7 +492,7 @@ async function run() {
   } finally {
     // First-run extraction writes files asynchronously even in an offline
     // profile. Let it finish before the stock/short control runs quit.
-    if (QA.baseline) await Promise.race([Zotero.Schema.schemaUpdatePromise, delay(10000)]).catch(() => {});
+    if (QA.baseline || QA.descriptionLocale) await Promise.race([Zotero.Schema.schemaUpdatePromise, delay(10000)]).catch(() => {});
     try { await write(); }
     finally { Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit); }
   }

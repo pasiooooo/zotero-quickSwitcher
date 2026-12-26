@@ -5,7 +5,9 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 source, target = map(Path, sys.argv[1:])
-files = ("bootstrap.js", "manifest.json", "content/THIRD-PARTY-LICENSES.txt", "content/clipboard-worker.js",
+files = ("bootstrap.js", "manifest.json",
+         "_locales/en/messages.json", "_locales/zh_CN/messages.json",
+         "content/THIRD-PARTY-LICENSES.txt", "content/clipboard-worker.js",
          "content/global.xhtml", "content/hotkey-worker.js", "content/icon.svg", "content/pdf-outline-data.js",
          "content/pdf-preview.html", "content/pdf-preview.js", "content/preferences.js", "content/preferences.xhtml",
          "content/style.css", "content/zotero-command.svg")

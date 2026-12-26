@@ -37,3 +37,52 @@ async function checkPreferences({ app, win, report, stage, check, until, delay }
   }
   prefs.close();
 }
+
+// Open the real manager before an optional in-place upgrade, as a user would.
+async function openPluginManager(win, until) {
+  win.document.getElementById("menu_addons").doCommand();
+  const viewer = await until(() => Services.wm.getMostRecentWindow("zotero:basicViewer"), "plugin manager");
+  const cardText = (id = QA.version ? QA.id : QA.probe) => viewer.document.querySelector("browser")?.contentDocument
+    ?.querySelector('addon-card[addon-id="' + id + '"] .addon-description')?.textContent;
+  await until(cardText, "rendered plugin card");
+  return { viewer, cardText };
+}
+
+async function checkAddonDescription({ app, win, report, check, until, runtime, AddonManager, cardText }) {
+  const host = Zotero.locale, chinese = /^zh-/i.test(host);
+  const addon = await AddonManager.getAddonByID(app ? QA.id : QA.probe);
+  report.locale = { requested: QA.descriptionLocale, host, description: addon.description, card: cardText() };
+  check(host === QA.descriptionLocale, "requested Zotero language");
+  check(report.locale.card === addon.description, "plugin card matches AddonManager");
+  if (!app) return;
+
+  const opposite = chinese ? "en-US" : "zh-CN";
+  const matches = (text, zh) => zh ? /文献快切/u.test(text) : /Switch between items/.test(text);
+  check(app.prefs.get("language") === opposite, "saved plugin language on startup");
+  check(matches(cardText(), !chinese), "explicit language overrides Zotero on open");
+  await app.openPreferences(win);
+  const prefs = await until(() => Services.wm.getMostRecentWindow("zotero:pref"), "preferences");
+  try {
+    const menu = await until(() => prefs.document.querySelector('.qs-pref-header [data-pref="language"]'), "language menu");
+    report.locale.changes = [];
+    for (const choice of ["en-US", "zh-CN", "auto", opposite]) {
+      menu.value = choice;
+      menu.dispatchEvent(new prefs.Event("command", { bubbles: true }));
+      const description = cardText();
+      report.locale.changes.push([choice, description]);
+      check(app.prefs.get("language") === choice && description === addon.description &&
+        matches(description, choice === "auto" ? chinese : choice === "zh-CN"), "live description " + choice);
+      check(cardText(QA.probe) === "Local tests", "other plugin unchanged " + choice);
+    }
+  } finally { prefs.close(); }
+
+  await addon.disable();
+  await until(() => !Zotero.QuickSwitcherRuntime && cardText() === addon.description, "disabled plugin card");
+  check(!Object.hasOwn(addon, "description"), "native description restored on disable");
+  report.locale.disabled = cardText();
+  check(matches(cardText(), chinese), "localized manifest fallback");
+  await addon.enable();
+  const restored = await runtime(QA.version);
+  await until(() => cardText() === report.locale.card, "reenabled plugin card");
+  check(restored.prefs.get("language") === opposite && addon.description === cardText(), "restore plugin language on enable");
+}

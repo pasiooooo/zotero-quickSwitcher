@@ -25,6 +25,11 @@ with tempfile.TemporaryDirectory() as temp:
         pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["version"] == pkg["version"] and manifest["author"] == pkg["author"]
+        assert manifest["default_locale"] == "en"
+        assert manifest["description"] == "__MSG_addonDescription__"
+        for language, word in [("en", "Switch"), ("zh_CN", "文献快切")]:
+            localized = json.loads(archive.read(f"_locales/{language}/messages.json"))
+            assert word in localized["addonDescription"]["message"]
         assert manifest["homepage_url"] == pkg["repository"]["url"].removesuffix(".git")
         zotero = manifest["applications"]["zotero"]
         assert zotero["id"] == "zotero-quickswitcher@local"
@@ -34,6 +39,11 @@ with tempfile.TemporaryDirectory() as temp:
         for name in set(archive.namelist()) - {"LICENSE", "content/quickswitcher.js"}:
             assert archive.read(name) == (stage / name).read_bytes(), name
         assert "content/unlisted.js" not in archive.namelist() and ".env" not in archive.namelist()
+    messages = stage / "_locales/zh_CN/messages.json"
+    original = messages.read_bytes()
+    messages.unlink()
+    assert pack().returncode != 0 and before == target.read_bytes()
+    messages.write_bytes(original)
     (stage / "content/preferences.js").unlink()
     assert pack().returncode != 0 and before == target.read_bytes()
 `]);

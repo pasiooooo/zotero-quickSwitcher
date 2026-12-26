@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -46,7 +47,10 @@ parser.add_argument("xpi", type=Path, nargs="?", help="Omit for a stock Zotero c
 parser.add_argument("--exe", type=Path, default=Path(r"C:\Program Files\Zotero\zotero.exe"))
 parser.add_argument("--baseline", action="store_true", help="Only exercise native selection")
 parser.add_argument("--upgrade-from", type=Path)
+parser.add_argument("--description-locale", metavar="LOCALE", help="Check the plugin card in this Zotero language only")
 args = parser.parse_args()
+if args.description_locale and args.baseline:
+    parser.error("--description-locale and --baseline are separate checks")
 exe = args.exe.resolve(strict=True)
 app = exe.parent / "app"
 ini = (app / "application.ini").read_text(encoding="utf8")
@@ -75,8 +79,14 @@ prefs = {
     "extensions.update.enabled": False, "app.update.auto": False, "app.update.enabled": False,
     "datareporting.healthreport.uploadEnabled": False, "toolkit.telemetry.enabled": False,
     "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 1,
-    "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 1, "intl.locale.requested": "en-US",
+    "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 1,
+    "intl.locale.requested": args.description_locale or "en-US",
 }
+if args.description_locale and args.xpi:
+    # Simulate an existing install with a different UI language from Zotero.
+    language = "en-US" if args.description_locale.startswith("zh-") else "zh-CN"
+    (profile / "prefs.js").write_text(f'user_pref("extensions.zotero.quickswitcher.language", "{language}");\n',
+                                      encoding="utf8")
 # Never run the Office installers from a test profile.
 with zipfile.ZipFile(app / "omni.ja") as archive:
     # Bundled styles may still be extracting on first launch.
@@ -93,8 +103,8 @@ with zipfile.ZipFile(app / "omni.ja") as archive:
 (profile / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n"
                                          for k, v in prefs.items()), encoding="utf8")
 qa = dict(profile=str(profile), data=str(data), base=str(base), id=ADDON,
-          baseline=args.baseline or not args.xpi, modern=modern)
-if not qa["baseline"]:
+          baseline=args.baseline or not args.xpi, modern=modern, descriptionLocale=args.description_locale)
+if not qa["baseline"] and not args.description_locale:
     make_pdf(base / "light.pdf", 300)
     make_pdf(base / "dense.pdf", 10000)
 if args.upgrade_from and not args.xpi:
@@ -111,6 +121,7 @@ for xpi in filter(None, (args.upgrade_from, args.xpi)):
 if args.xpi:
     shutil.copyfile(args.upgrade_from or args.xpi, extensions / (ADDON + ".xpi"))
 probe = "qs-tests@offline.test"
+qa["probe"] = probe
 manifest = {
     "name": "Quick Switcher isolated tests", "version": "1.0", "manifest_version": 2,
     "description": "Local tests", "author": "QA", "homepage_url": "https://example.invalid",
@@ -137,6 +148,19 @@ report = json.loads((base / "report.json").read_text(encoding="utf8"))
 lines = (base / "host.log").read_text(encoding="utf8", errors="replace").splitlines()
 report["runtimeErrors"] = [line for line in lines if re.search(
     r"\b(?:TypeError|ReferenceError|RangeError|SyntaxError):|can't access dead object", line)]
+if args.description_locale and args.xpi and len(report["runtimeErrors"]) == 1:
+    # Some Zotero builds throw in BasicViewer when opening Tools → Plugins.
+    # Only classify it as native if a fresh control reproduces it exactly.
+    error = report["runtimeErrors"][0]
+    if ("chrome://global/content/elements/browser-custom-element.mjs" in error
+            and error.endswith(".gBrowser.getTabForBrowser is not a function")):
+        control = subprocess.check_output([sys.executable, "-X", "utf8", __file__, "--exe", str(exe),
+                                           "--description-locale", args.description_locale], encoding="utf8")
+        directory, _, result = control.partition("\n")
+        stock = json.loads(result)
+        if stock["build"] == report["build"] and stock["runtimeErrors"] == report["runtimeErrors"]:
+            report["viewerControl"] = directory
+            report["viewerErrors"], report["runtimeErrors"] = report["runtimeErrors"], []
 report["exitCode"] = process.returncode
 report["pass"] = bool(report.get("pass") and not process.returncode
                       and (qa["baseline"] or not report["runtimeErrors"]))
