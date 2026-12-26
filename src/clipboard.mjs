@@ -214,8 +214,11 @@ export class ClipboardService {
       const citation = { citationItems: items.map(item => ({ id: item.id })), properties: {} };
       if (asCitations) engine.updateItems(items.map(item => item.id));
       for (const format of ["html", "text"]) content[format] = asCitations ? engine.previewCitationCluster(citation, [], [], format) : Zotero.Cite.makeFormattedBibliographyOrCitationList(engine, items, format);
-    } finally { engine.free(); }
+    } finally { if (typeof engine.free === "function") engine.free(); }
     content.html = withReferenceTypography(content.html, fontFamily, fontSize, asCitations);
+    return this.writeReferences(content, win);
+  }
+  writeReferences(content, win) {
     if (Zotero.isWin) return copyNative({ kind: "references", ...referenceClipboardBytes(content.text, content.html) }, win);
     const value = transferable(); setString(value, "text/html", content.html); setString(value, "text/plain", content.text);
     Services.clipboard.setData(value, null, Ci.nsIClipboard.kGlobalClipboard);

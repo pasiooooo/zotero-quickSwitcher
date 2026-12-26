@@ -68,6 +68,10 @@ test("outline switching targets its originating Reader instance and rejects a st
     const row = { attachmentID: 11, location: { pageIndex: 3 } };
     await service.open(row, { reader: current });
     assert.deepEqual(events, [["current", "primary", 3]]);
+    const position = { pageIndex: 2, rects: [[0, 820, 0, 820]] };
+    current._internalReader.navigate = (location, opts) => events.push(["position", location, opts]);
+    await service.open({ ...row, win: current._window, location: { position } });
+    assert.deepEqual(events.at(-1), ["position", { position }, { block: "start", behavior: "instant" }]);
     events.length = 0;
     await service.open(row, { reader: current, split: true });
     assert.deepEqual(events, [["current", "vertical"], ["current", "secondary", 3], ["current", "restore", 1], ["current", "focus", false]]);

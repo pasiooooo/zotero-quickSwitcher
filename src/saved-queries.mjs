@@ -146,12 +146,12 @@ export class SavedQueryAdapter {
     this.timer = setTimeout(() => {
       if (this.app.stopped) return;
       this.app.directoryCounts.epoch++; this.app.directoryCounts.searches.clear();
-      for (const [win, entry] of this.app.windows) {
-        const row = win.ZoteroPane?.collectionsView?.selectedTreeRow;
-        if (row?.isSearch?.() && this.spec(row.ref) && !entry.native?.active) {
-          row.clearCache();
-          win.ZoteroPane.itemsView.refresh().catch(error => this.app.logError(error));
-        }
+      for (const { native } of this.app.libraryViews()) {
+        if (!native || native.active || native.closed) continue;
+        const rows = native.view.collectionTreeRows.filter(row => row.isSearch?.() && this.spec(row.ref));
+        if (!rows.length) continue;
+        for (const row of rows) row.clearCache();
+        native.view.refresh().catch(error => this.app.logError(error));
       }
     }, 100);
   }

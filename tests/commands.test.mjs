@@ -137,6 +137,42 @@ test("indexing returns only commands that can run now and reads shortcuts from o
   assert.deepEqual(await service.rows(win, { text: "disabled" }), []);
 });
 
+test("Zotero 11 protects pinned tabs, honors Session undo and rejects commands from a previous tab", async t => {
+  const calls = [], modern = { ...tabs(), selectedID: "lib-2", _tabs: [
+    { id: "lib-1", type: "library", pinned: true, closable: true },
+    { id: "reader-1", type: "reader", pinned: true },
+    { id: "reader-2", type: "reader", closable: true },
+    { id: "lib-2", type: "library", movable: true, closable: true },
+  ], isLibraryTab: id => id.startsWith("lib-"), canClose: () => true,
+    move: (...args) => calls.push(args), close: ids => calls.push(ids), undoClose: () => calls.push("undo") };
+  delete modern._history;
+  const win = windowFor({ ZoteroPane: pane(), Zotero_Tabs: modern });
+  const { service, logged } = host(t);
+  Zotero.Session = { getLastClosed: () => ({ type: "tab" }) };
+  const rows = await service.index(win);
+  const command = key => rows.find(row => row.key === "zotero:tab:" + key);
+  assert.equal(command("library"), undefined);
+  assert.equal(command("end"), undefined);
+  assert.ok(command("duplicate"));
+  await service.execute(command("start"));
+  await service.execute(command("closeOthers"));
+  await service.execute(command("undoClose"));
+  modern.selectedID = "lib-1";
+  await assert.rejects(service.execute(command("close")));
+  assert.deepEqual(calls, [["lib-2", 2], ["reader-2"], "undo"]);
+  assert.deepEqual(logged, []);
+});
+
+test("Gecko 153 treats empty XUL flags as true but legacy menus can use disabled=false", async t => {
+  const { service } = host(t);
+  const win = windowFor({ menus: [menu("Edit", [item("Empty", { disabled: "", id: "empty" }),
+    item("Hidden", { hidden: "", id: "hidden" }), item("Old", { disabled: "false", id: "old" })])] });
+  Zotero.platformMajorVersion = 153;
+  assert.deepEqual((await service.index(win)).filter(row => row.node), []);
+  Zotero.platformMajorVersion = 140;
+  assert.ok((await service.index(win)).some(row => row.title === "Old"));
+});
+
 test("numeric and repeated labels carry their parent menu, and identical commands collapse to one", async t => {
   const sizes = id => menu(id, [item("11", { type: "checkbox" }), item("12", { type: "checkbox" }), item("Reset", { id: id + "-reset", oncommand: "reset()" })], {}, { oncommand: id + "(event)" });
   const win = windowFor({ menus: [menu("View", [sizes("Note Font Size"), sizes("Note Tab Font Size"), item("Layout", { id: "layout" })]), menu("View", [sizes("Note Font Size")])] });

@@ -326,7 +326,7 @@ export async function writeCustomCredential(prefs, secret) {
   const login = Cc["@mozilla.org/login-manager/loginInfo;1"].createInstance(Ci.nsILoginInfo);
   login.init("chrome://zotero", null, realm, username, encrypted, "", "");
   const old = existing.find(e => e.username === username);
-  if (old) Services.logins.modifyLogin(old, login);
+  if (old) await (Services.logins.modifyLoginAsync ? Services.logins.modifyLoginAsync(old, login) : Services.logins.modifyLogin(old, login));
   else await Services.logins.addLoginAsync(login);
 }
 

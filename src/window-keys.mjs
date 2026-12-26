@@ -87,7 +87,8 @@ export function installWindowKeys(win, prefs, callbacks) {
     try {
       for (const key of nativeKeys) {
         const shortcut = nativeShortcut(key, isMac);
-        if (!shortcut || !prepared.some(wanted => sameShortcut(shortcut, wanted)) || key.getAttribute("disabled") === "true") continue;
+        const disabled = globalThis.Zotero?.platformMajorVersion >= 153 ? key.hasAttribute("disabled") : key.getAttribute("disabled") === "true";
+        if (!shortcut || !prepared.some(wanted => sameShortcut(shortcut, wanted)) || disabled) continue;
         originals.push({ key, disabled: key.getAttribute("disabled") }); key.setAttribute("disabled", "true");
       }
       listeners = preparedListeners; sets = [commandset, keyset]; doc.documentElement.append(commandset, keyset); bindings = active;

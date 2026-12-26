@@ -65,6 +65,18 @@ test("dead reader proxies are skipped and suspended tabs reuse and activate thei
   service.destroy();
 });
 
+test("a suspended PDF reopens in the invoking Zotero 11 window with that window's tab ID", async () => {
+  const { service } = serviceFixture(); let opened;
+  const owner = { Zotero_Tabs: { isLibraryTab() {}, getTabIDByItemID: () => "local" } };
+  Zotero.Reader._readers = [];
+  Zotero.Items.getAsync = async () => ({ isPDFAttachment: () => true, getFilePathAsync: async () => "fixture.pdf" });
+  Zotero.getMainWindow = () => ({ Zotero_Tabs: { getTabIDByItemID: () => "wrong-window" } });
+  Zotero.Reader.open = async (...args) => { opened = args; return { focus() {} }; };
+  await service.open({ win: owner, attachmentID: 15, location: { dest: "methods" } });
+  assert.deepEqual(opened, [15, { dest: "methods" }, { allowDuplicate: true, window: owner, tabID: "local" }]);
+  service.destroy();
+});
+
 test("cancelling current-PDF extraction releases the launcher while the reader's own work remains intact", async () => {
   const { service, win } = serviceFixture(), owner = {}; let release;
   service.load = () => new Promise(resolve => { release = resolve; });

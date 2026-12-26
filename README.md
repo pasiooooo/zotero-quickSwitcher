@@ -6,7 +6,7 @@
 
 ## 中文
 
-Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里，你可以查文献、切换正在读的 PDF、跳到目录或运行命令。检索结果会标出匹配的文字，也会列出文献实际所属的目录。
+Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，你可以查文献、切换正在读的 PDF、跳到目录或运行命令。检索结果会标出匹配的文字，也会列出文献实际所属的目录。
 
 [安装](#install-zh) · [快速上手](#start-zh) · [检索语法](#syntax-zh) · [设置与同步](#sync-zh) · [开发](#dev-zh)
 
@@ -30,7 +30,7 @@ Zotero Quick Switcher 是 Zotero 10 的键盘启动器。在同一个面板里�
 
 ### 安装
 
-需要 **Zotero 10.0.7 或更新的 10.x 版本**。
+**Quick Switcher 0.3.2** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。使用 Zotero 11 时，请安装 0.3.2 或更新版本。详见[兼容性测试记录](docs/zotero-11-validation.md)。
 
 1. 在 [Releases][releases] 下载 `.xpi` 安装包。普通用户不需要下载源码 ZIP。
 2. 在 Zotero 打开「工具 → 插件」，点击齿轮，选择「从文件安装插件」，选中下载的 `.xpi`。
@@ -216,7 +216,7 @@ PDF 预览、大纲和文件复制都需要本机可读的附件；全文检索�
 
 ## English
 
-Zotero Quick Switcher is a keyboard launcher for Zotero 10. Use one panel to find a paper, switch to a PDF you have open, jump to a collection or run a command. Search results show the matching text and the collections each paper belongs to.
+Zotero Quick Switcher is a keyboard launcher for Zotero. Use one panel to find a paper, switch to a PDF you have open, jump to a collection or run a command. Search results show the matching text and the collections each paper belongs to.
 
 [Installation](#install-en) · [Quick start](#start-en) · [Search syntax](#syntax-en) · [Settings and sync](#sync-en) · [Development](#dev-en)
 
@@ -240,7 +240,7 @@ The three papers were sampled at random from Crossref results. In the order show
 
 ### Installation
 
-Requires **Zotero 10.0.7 or a later 10.x release**.
+**Quick Switcher 0.3.2** supports **Zotero 10.0.7 and later 10.x versions, and Zotero 11.x**. For Zotero 11, install version 0.3.2 or later. See the [compatibility test report](docs/zotero-11-validation.md).
 
 1. Download the `.xpi` file from [Releases][releases]. You don’t need the source ZIP to install the plugin.
 2. In Zotero, open **Tools → Plugins**, click the gear, choose **Install Plugin From File**, and select the `.xpi`.

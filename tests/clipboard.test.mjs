@@ -183,6 +183,19 @@ test("reader-only reference copying uses HTML and text with one freed citeproc e
   } finally { f.restore(); }
 });
 
+test("reference copying succeeds when the citeproc engine has no free() method (Zotero 11)", async () => {
+  const f = fixture(); try {
+    Zotero.isWin = false; f.regular(1); f.regular(2); f.main.Zotero_File_Interface = null;
+    delete f.engine.free;
+    assert.deepEqual(await f.service.copy("citation", [{ itemID: 1 }, { itemID: 2 }]), { count: 2, failed: [] });
+    f.engine.free = false;
+    assert.deepEqual(await f.service.copy("bibliography", [{ itemID: 1 }, { itemID: 2 }]), { count: 2, failed: [] });
+    assert.equal(f.clipboard.length, 2);
+    assert.deepEqual(f.clipboard[0], { "text/html": "html:1,2", "text/plain": "text:1,2" });
+    assert.deepEqual(f.clipboard[1], { "text/html": "html:1,2", "text/plain": "text:1,2" });
+  } finally { f.restore(); }
+});
+
 test("a Windows citation adds the chosen font to CF_HTML without changing CSL markup or plain text", async () => {
   const f = fixture(); try {
     f.regular(1); f.settings.citationFont = "Times New Roman";

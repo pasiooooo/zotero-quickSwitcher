@@ -1620,7 +1620,10 @@ test("result wheels request more candidates halfway through the available scroll
 test("a member path in a field candidate preview locates that item instead of selecting another filter", async () => {
   const view = popup(), item = { itemID: 42, title: "Preview member" }, location = { collectionID: 9 };
   view.mode = "authors";
-  view.app.openItem = async (row, { current, ...options }) => { assert.equal(row, item); assert.deepEqual(options, { locate: true, location }); assert.equal(current(), true); return true; };
+  view.app.openItem = async (row, { current, owner, ...options }) => {
+    assert.equal(row, item); assert.equal(owner, view.win);
+    assert.deepEqual(options, { locate: true, location }); assert.equal(current(), true); return true;
+  };
   view.useFilter = () => { throw new Error("must not replace the author condition"); };
   await view.activate({ row: item, locate: true, location });
   assert.equal(view.isOpen, false);
@@ -1936,4 +1939,37 @@ test("counterexample: a pending page navigation can clear a newer Space pick", a
   assert.equal(await moving, true);
   assert.equal(currentItemID(view), 23);
   assert.deepEqual(pickedItemIDs(view), []);
+});
+
+test("PDF preview refreshes preserve the mounted container; only a different target reloads it, hiding retires it", async t => {
+  const old = globalThis.Zotero;
+  t.after(() => { globalThis.Zotero = old; });
+  globalThis.Zotero = { Items: { getAsync: async () => ({ isRegularItem: () => true, isPDFAttachment: () => false, getBestAttachments: async () => [] }) } };
+  const a = { kind: "item", itemID: 1 }, o = { kind: "outline", itemID: 1, attachmentID: 2, outlineKey: "1", pageIndex: 0 };
+  const tab = { kind: "tab", itemID: 1, tabID: "a", attachmentID: 2, win: {} };
+  for (const [base, change] of [[a, { itemID: 2 }], [a, { attachmentID: 2 }], [o, { pageIndex: 1 }],
+    [o, { outlineKey: "2" }], [tab, { tabID: "b" }], [tab, { win: {} }], [{ ...tab, kind: "reader", reader: {} }, { reader: {} }]]) {
+    const view = uiPopup(), pane = view.preview;
+    view.win = { document: view.doc, clearTimeout }; view.revision = 1; pane.hidden = false;
+    view.body = view.dialog = new UINode(view.doc, "html"); view.queueFill = view.resizeToContent = () => {};
+    const mount = node => {
+      node.parentNode = pane;
+      node.remove = () => { pane.children = pane.children.filter(n => n !== node); node.parentNode = null; };
+      return node;
+    };
+    Object.defineProperty(pane, "childNodes", { get: () => pane.children });
+    pane.append = (...nodes) => pane.children.push(...nodes.map(mount));
+    pane.prepend = (...nodes) => pane.children.unshift(...nodes.map(mount));
+    pane.replaceChildren = (...nodes) => { assert.equal(pane.children.length, 0); pane.append(...nodes); };
+    const choose = async row => {
+      view.rows = [{ ...row, title: "Paper", abstract: "Sample", locationResult: { status: "ready", locations: [] } }];
+      await view.updatePreview(1);
+      await new Promise(setImmediate); assert.equal(view.pdfPreview.root.dataset.state, "unavailable");
+      assert.deepEqual(pane.children.map(n => n.className), ["qs-preview-title", "qs-pdf-preview", "qs-preview-locations", undefined, "qs-abstract"]);
+    };
+    await choose(base); const pdf = view.pdfPreview;
+    await choose({ ...base }); assert.equal(pdf.revision, 1);
+    await choose({ ...base, ...change }); assert.equal(pdf.revision, 2); assert.equal(view.pdfPreview, pdf);
+    view.togglePreview(false); assert.equal(pdf.revision, 3); assert.equal(view.pdfPreview, null); assert.equal(pdf.root.parentNode, null);
+  }
 });

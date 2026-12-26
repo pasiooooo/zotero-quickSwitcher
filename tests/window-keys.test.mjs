@@ -61,6 +61,16 @@ test("main window has complete reserved XUL keys and preserves native tabs and c
   manager.destroy(); assert.equal(f.advanced.getAttribute("disabled"), null); assert.equal(f.get("qs-window-keys"), null);
 });
 
+test("Gecko 153 does not claim a shortcut that already has a boolean disabled attribute", () => {
+  const f = setup();
+  Zotero.platformMajorVersion = 153;
+  f.advanced.setAttribute("disabled", "");
+  const manager = installWindowKeys(f.win, f.prefs, f.callbacks);
+  assert.equal(f.advanced.getAttribute("disabled"), "");
+  manager.destroy();
+  assert.equal(f.advanced.getAttribute("disabled"), "");
+});
+
 test("reader native tabs copies the main window's actual chord without changing the main key", () => {
   const f = setup({ reader: true }); f.tabs.setAttribute("key", "T"); f.tabs.setAttribute("modifiers", "accel,alt");
   const manager = installWindowKeys(f.win, f.prefs, f.callbacks);

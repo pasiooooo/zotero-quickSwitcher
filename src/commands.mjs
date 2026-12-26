@@ -17,8 +17,11 @@ export function parseCommandInput(value, caret = value.length) {
 const ZOTERO_ICON = "chrome://quickswitcher/content/zotero-command.svg";
 // Gecko and plugins can reject with undefined, while Zotero.logError and the launcher both read error.message.
 const asError = error => error && typeof error === "object" && "message" in error ? error : new Error(error == null ? t("当前上下文不可用") : String(error));
-const hidden = node => node.hidden || node.getAttribute?.("hidden") === "true" || node.collapsed || node.getAttribute?.("collapsed") === "true";
-const disabled = node => node.disabled || node.getAttribute?.("disabled") === "true";
+// Gecko 153 XUL boolean attributes are true by presence, including disabled="".
+const flag = (node, name) => node[name] || (globalThis.Zotero?.platformMajorVersion >= 153
+  ? node.hasAttribute?.(name) : node.getAttribute?.(name) === "true");
+const hidden = node => flag(node, "hidden") || flag(node, "collapsed");
+const disabled = node => flag(node, "disabled");
 const unmet = (dependency, context) => dependency === "items" && !context.items?.length || dependency === "collection" && !context.collectionTreeRows?.length
   || dependency === "reader" && !context.reader || dependency === "field" && !context.fieldName || context.available === false;
 export function commandState(node, owner, dependency = "", context = {}, ignoredPopup) {
@@ -63,7 +66,7 @@ export class CommandService {
     const infoRow = focus?.closest?.("[fieldname],[data-fieldname]");
     if (infoRow) { context.fieldName = infoRow.getAttribute("fieldname") || infoRow.dataset.fieldname; context.targetElem = new WeakRef(infoRow); context.editable = infoRow.closest("item-box")?.editable; }
     const session = { popups: [], nativePopups: [], rows: [], context, focus }; this.sessions.set(win, session);
-    const current = () => !app.stopped && !win.closed && this.sessions.get(win) === session;
+    const current = () => !app.stopped && !win.closed && this.sessions.get(win) === session && (!tab || tabs.selectedID === tab.id);
     // Edit controllers must reflect the original focus rather than the palette's text box.
     const previousFocus = doc.activeElement, editPopup = doc.getElementById("menu_EditPopup");
     const launcher = app.windows.get(win)?.launcher, allowed = launcher?.allowOutsideFocus;
@@ -147,7 +150,9 @@ export class CommandService {
       catch (error) { report(error); }
     }
     const library = { ...context, items, available: context.tabType === "library" };
+    if (!current()) return [];
     if (win.ZoteroPane) for (const [id, method, dependency] of [["zotero-itemmenu", "buildItemContextMenu", "items"], ["zotero-collectionmenu", "buildCollectionContextMenu", "collection"]]) {
+      if (!current()) return [];
       if (unmet(dependency, library)) continue;
       try { await win.ZoteroPane[method](); const popup = doc.getElementById(id); if (popup) await scan(popup, [t(dependency === "items" ? "条目" : "目录")], "zotero", dependency, "Zotero", false, library); }
       catch (error) { report(error); }
@@ -172,19 +177,35 @@ export class CommandService {
     }
     if (tab) try {
       const index = tabs._tabs.indexOf(tab), contentType = tabs.parseTabType(tab.type).tabContentType;
+      const modern = typeof tabs.isLibraryTab === "function";
+      const isLibrary = modern ? tabs.isLibraryTab(tab.id) : tab.id === "zotero-pane";
       const tabAction = (key, label, action, enabled = true) => enabled && rows.push({ kind: "command", key: "zotero:tab:" + key, title: Zotero.getString(label), parent: t("标签页"),
-        source: "zotero", sourceTitle: "Zotero", path: t("标签页"), win, action, enabled, dependency: "tab", reason: "" });
-      if (tab.id !== "zotero-pane") {
+        source: "zotero", sourceTitle: "Zotero", path: t("标签页"), win, action, enabled, dependency: "tab", reason: "", context });
+      if (!isLibrary) {
         tabAction("library", "general.showInLibrary", () => pane.selectItem(context.items[0].parentID || context.items[0].id), !!context.items[0] && !!pane);
-        tabAction("start", "tabs.moveToStart", () => tabs.move(tab.id, 1), index !== 1);
-        tabAction("end", "tabs.moveToEnd", () => tabs.move(tab.id, tabs._tabs.length), index !== tabs._tabs.length - 1);
-        for (const [key, label] of [["moveToNewWindow", "tabs.moveToWindow"], ["duplicate", "tabs.duplicate"]]) {
-          if (tabs._hasHook(contentType, key)) tabAction(key, label, () => tabs._getHook(contentType, key)(tab, index));
-        }
-        if (!rows.some(row => row.node?.id === "menu_close_tab" || row.key === "zotero:menu_close_tab")) tabAction("close", "general.close", () => tabs.close(tab.id));
       }
-      if (!(tabs._tabs.length === 2 && tab.id !== "zotero-pane")) tabAction("closeOthers", "tabs.closeOther", () => tabs.close(tabs._tabs.slice(1).filter(other => other.id !== tab.id).map(other => other.id)), tabs._tabs.length > 1);
-      if (tabs._hasHook(contentType, "undoClose")) tabAction("undoClose", "tabs.undoClose", () => tabs.undoClose(), !!tabs._history.length);
+      if (tab.movable ?? !isLibrary) {
+        const split = modern ? tabs._tabs.filter(other => other.pinned).length : 1;
+        const start = tab.pinned ? 0 : split, end = tab.pinned ? split : tabs._tabs.length;
+        tabAction("start", "tabs.moveToStart", () => tabs.move(tab.id, start), index !== start);
+        tabAction("end", "tabs.moveToEnd", () => tabs.move(tab.id, end), index !== end - 1);
+        if (!tab.pinned && tabs._tabs.length > 1 && tabs._hasHook(contentType, "moveToNewWindow")) {
+          tabAction("moveToNewWindow", "tabs.moveToWindow", () => tabs._getHook(contentType, "moveToNewWindow")(tab, index));
+        }
+      }
+      if ((modern || !isLibrary) && tabs._hasHook(contentType, "duplicate")) {
+        tabAction("duplicate", "tabs.duplicate", () => tabs._getHook(contentType, "duplicate")(tab, index));
+      }
+      if ((tabs.canClose?.(tab.id) ?? !isLibrary) && !rows.some(row => row.node?.id === "menu_close_tab" || row.key === "zotero:menu_close_tab")) {
+        tabAction("close", "general.close", () => tabs.close(tab.id));
+      }
+      const otherIDs = () => tabs._tabs.filter(other => other.id !== tab.id && !other.pinned &&
+        (modern ? other.closable : other.id !== "zotero-pane")).map(other => other.id);
+      tabAction("closeOthers", "tabs.closeOther", () => tabs.close(otherIDs()), !!otherIDs().length);
+      if (tabs._hasHook(contentType, "undoClose")) {
+        const canUndo = Zotero.Session?.getLastClosed ? Zotero.Session.getLastClosed() : tabs._history?.length;
+        tabAction("undoClose", "tabs.undoClose", () => tabs.undoClose(), !!canUndo);
+      }
     } catch (error) { report(error); }
     const nativeSources = new Set(rows.map(row => row.source)), names = [...addons].map(([id, addon]) => [id, addon.name, normalize(addon.name)]), owners = new Map();
     // The first add-on named by a menu label, resolved once per menu rather than once per row.
@@ -229,6 +250,7 @@ export class CommandService {
     try { return await this.run(row); } catch (error) { throw asError(error); }
   }
   async run(row) {
+    if (row.win?.Zotero_Tabs && row.context?.tabID && row.context.tabID !== row.win.Zotero_Tabs.selectedID) throw new Error(t("当前上下文不可用"));
     if (row.action) {
       if (!row.enabled || this.app.stopped || row.node && (!row.node.isConnected || !commandState(row.node, row.win, row.dependency, row.context, row.ignoredPopup).enabled)) throw new Error(t("当前上下文不可用"));
       await row.action(); return true;

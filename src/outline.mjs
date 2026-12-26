@@ -74,7 +74,7 @@ export class OutlineService {
     let navigating = false;
     const keydown = event => {
       if (!["ArrowUp", "ArrowDown"].includes(event.key) || !event.target?.closest?.("#outlineView")) return;
-      navigating = true; queueMicrotask(() => { navigating = false; });
+      navigating = true; Promise.resolve().then(() => { navigating = false; });
     };
     doc.addEventListener("keydown", keydown, true);
     cleanups.push(() => doc.removeEventListener("keydown", keydown, true));
@@ -105,8 +105,9 @@ export class OutlineService {
   }
   context(win) {
     let reader = win?.reader;
-    const tabID = win?.Zotero_Tabs?.selectedID;
-    if (!reader && tabID && tabID !== "zotero-pane") reader = Zotero.Reader._readers?.find(reader => availableReader(reader) && reader.tabID === tabID) || Zotero.Reader.getByTabID(tabID);
+    const tabs = win?.Zotero_Tabs, tabID = tabs?.selectedID;
+    const isLibrary = tabs?.selectedIsLibrary ?? tabID === "zotero-pane";
+    if (!reader && tabID && !isLibrary) reader = Zotero.Reader._readers?.find(reader => availableReader(reader) && reader.tabID === tabID) || Zotero.Reader.getByTabID(tabID);
     if (!availableReader(reader)) return { type: "all" };
     const item = reader && Zotero.Items.get(reader.itemID);
     if (!item?.isPDFAttachment()) return { type: "all" };
@@ -153,13 +154,17 @@ export class OutlineService {
       if (!this.loader || this.loader.win !== win) { this.loader?.destroy(); this.loader = new PDFOutlineLoader(win); }
       rows = await this.loader.read(path);
     }
+    // Native outline positions can be objects owned by the reader iframe.
+    // Keep only plain data in the shared cache so closing the tab cannot
+    // turn another window's bookmark (or the next cache write) into a dead object.
+    if (!reused) rows = JSON.parse(JSON.stringify(rows));
     const top = await topItem(item), metadata = await this.metadata(top);
     if (epoch === this.epoch && (!reused || persisted.itemID !== top.id)) {
       this.records.set(id, { fingerprint, itemID: top.id, rows: rows.map(row => Object.fromEntries(outlineFields.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]))) });
       this.dirty = true; this.scheduleSave();
     }
     const value = { fingerprint, itemID: top.id, rows: rows.map(row => ({ ...metadata, ...row, kind: "outline", itemID: top.id,
-      attachmentID: id, libraryID: top.libraryID, documentTitle: metadata.title, evidence: [], win })) };
+      attachmentID: id, libraryID: top.libraryID, documentTitle: metadata.title, evidence: [] })) };
     if (epoch === this.epoch) this.cache.set(id, value);
     return value;
   }
@@ -233,15 +238,25 @@ export class OutlineService {
     const cancel = this.currentLoads.get(owner);
     if (cancel) { this.currentLoads.delete(owner); cancel(); if (!this.interests.size) this.loader?.destroy(); }
   }
-  reader(id) { return Zotero.Reader._readers?.find(reader => availableReader(reader) && reader.itemID === id); }
+  reader(id, owner) {
+    const readers = Zotero.Reader._readers?.filter(reader => availableReader(reader) && reader.itemID === id);
+    return readers?.find(reader => reader._window === owner) || readers?.[0];
+  }
   async open(row, { split = false, reader: preferredReader } = {}) {
     const item = await Zotero.Items.getAsync(row.attachmentID);
     if (!item?.isPDFAttachment() || item.deleted || !await item.getFilePathAsync()) throw new Error(t("PDF 不在本机"));
-    const reader = preferredReader === undefined ? this.reader(row.attachmentID) : availableReader(preferredReader) && preferredReader.itemID === row.attachmentID ? preferredReader : null;
+    const reader = preferredReader === undefined ? this.reader(row.attachmentID, row.win) : availableReader(preferredReader) && preferredReader.itemID === row.attachmentID ? preferredReader : null;
     if (preferredReader !== undefined && !reader || split && !reader) throw new Error(t("当前 PDF 已改变，请重新打开大纲切换"));
+    // Match Zotero's outline sidebar. Centering a position on a page boundary
+    // leaves the previous page active in PDF.js, including in a split view.
+    const navigate = (target, view) => {
+      const clone = value => Components.utils.cloneInto(value, target._iframeWindow);
+      return view.navigate(clone(row.location), clone({ block: "start", behavior: "instant" }));
+    };
     if (reader) {
       await reader._initPromise;
       if (reader.tabID) reader._window.Zotero_Tabs.select(reader.tabID);
+      await this.reflows?.get(reader);
       if (split) {
         const internal = reader._internalReader, vertical = reader._window.innerWidth >= reader._window.innerHeight;
         const pageIndex = internal._state?.primaryViewStats?.pageIndex;
@@ -252,7 +267,7 @@ export class OutlineService {
         while (!internal._secondaryView && Date.now() < deadline) await Zotero.Promise.delay(20);
         if (!internal._secondaryView) throw new Error(t("分屏未能准备就绪"));
         await internal._secondaryView.initializedPromise;
-        await internal._secondaryView.navigate(Components.utils.cloneInto(row.location, reader._iframeWindow));
+        await navigate(reader, internal._secondaryView);
         // Splitting resizes the first PDF viewport; restore its reading anchor after reflow.
         if (primary) await internal._primaryView.navigate(Components.utils.cloneInto(primary, reader._iframeWindow), Components.utils.cloneInto({ skipHistory: true }, reader._iframeWindow));
         const doc = reader._iframeWindow.document;
@@ -263,17 +278,35 @@ export class OutlineService {
         const fade = visible => () => { close.style.opacity = visible ? "1" : ".3"; };
         close.addEventListener("pointerenter", fade(true)); close.addEventListener("focus", fade(true));
         close.addEventListener("pointerleave", fade(false)); close.addEventListener("blur", fade(false));
-        close.addEventListener("click", () => { close.remove(); internal.disableSplitView(); });
+        close.addEventListener("click", () => {
+          close.remove(); internal.disableSplitView();
+          // PDF.js restores the primary scroll anchor on resize. A new
+          // bookmark chosen before that resize finishes would be lost.
+          const frame = internal._primaryView?._iframeWindow;
+          if (frame?.requestAnimationFrame) {
+            this.reflows ||= new WeakMap();
+            const ready = new Promise(resolve => frame.requestAnimationFrame(() => frame.requestAnimationFrame(resolve)));
+            this.reflows.set(reader, Promise.race([ready, Zotero.Promise.delay(250)]));
+          }
+        });
         doc.getElementById("secondary-view")?.append(close);
         reader._window.focus(); internal.focusView(false); return true;
       }
-      await reader.navigate(row.location); await reader.focus();
+      if (row.location?.position && reader._internalReader?.navigate) await navigate(reader, reader._internalReader);
+      else await reader.navigate(row.location);
+      await reader.focus();
     } else {
-      const tabID = Zotero.getMainWindow()?.Zotero_Tabs.getTabIDByItemID(row.attachmentID);
+      const owner = row.win?.Zotero_Tabs && !row.win.closed ? row.win : Zotero.getMainWindow();
+      const tabID = owner?.Zotero_Tabs.getTabIDByItemID(row.attachmentID);
       // Bypass dead reader proxies while loading an existing suspended tab when present.
-      const opened = await Zotero.Reader.open(row.attachmentID, row.location, { allowDuplicate: true, ...(tabID ? { tabID } : {}) });
+      const opened = await Zotero.Reader.open(row.attachmentID, row.location?.position ? null : row.location,
+        { allowDuplicate: true, ...(owner?.Zotero_Tabs.isLibraryTab ? { window: owner } : {}), ...(tabID ? { tabID } : {}) });
       await opened?._initPromise;
       if (opened?.tabID) opened._window.Zotero_Tabs.select(opened.tabID);
+      if (opened && row.location?.position) {
+        if (opened._internalReader?.navigate) await navigate(opened, opened._internalReader);
+        else await opened.navigate(row.location);
+      }
       await opened?.focus();
     }
     return true;

@@ -148,16 +148,16 @@ export class SearchService {
       if (["item", "group", "feed", "feedItem"].includes(type)) { this.authorGeneration++; this.authorCache = null; this.fieldCache.clear(); }
       else if (type === "item-tag" || type === "tag") this.fieldCache.delete("tag");
       this.filterGeneration++;
-      this.onInvalidate();
+      this.onInvalidate(type, ids);
     } }, ["item", "item-tag", "tag", "file", "collection-item", "collection", "search", "group", "feed", "feedItem"]);
   }
   destroy() { Zotero.Notifier.unregisterObserver(this.observer); this.metadataCache.clear(); this.authorGeneration++; this.filterGeneration++; this.authorCache = null; this.fieldCache.clear(); }
   libraries() {
     return Zotero.Libraries.getAll().filter(lib => ["user", "group", "feed"].includes(lib.libraryType)).map(lib => ({ libraryID: lib.libraryID, key: libraryKey(lib.libraryID), name: lib.name, type: lib.libraryType }));
   }
-  makeQuery(win, overrides = {}) {
-    const pane = win?.ZoteroPane || Zotero.getMainWindow()?.ZoteroPane;
-    let libID = pane?.getSelectedLibraryIDs?.()[0] || Zotero.Libraries.userLibraryID;
+  makeQuery(win, overrides = {}, view) {
+    const pane = view || win?.ZoteroPane || Zotero.getMainWindow()?.ZoteroPane;
+    let libID = pane?.collectionsView?.getSelectedLibraryIDs?.()[0] || pane?.getSelectedLibraryIDs?.()[0] || Zotero.Libraries.userLibraryID;
     if (!["user", "group", "feed"].includes(Zotero.Libraries.get(libID)?.libraryType)) libID = Zotero.Libraries.userLibraryID;
     return { text: "", fields: this.prefs.get("fields") || defaults, sources: this.prefs.get("sources") || {},
       scope: this.prefs.get("defaultScope") === "all" ? { type: "all" } : { type: "library", libraryID: libID }, ...overrides };

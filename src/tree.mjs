@@ -25,9 +25,33 @@ export function layoutSlot(placement, collectionKeys) {
   return anchor < 0 ? collectionKeys.length : anchor + (placement.anchorSide === "after" ? 1 : 0);
 }
 
+// Zotero shares one context menu across all the library tabs of a window.
+export function installSearchMenu(win, app, cleanups) {
+  const menu = win.document.getElementById("zotero-collectionmenu");
+  if (!menu) return;
+  const command = win.document.createXULElement("menuitem"); command.id = "qs-organize-search"; localize(command, { label: "组织搜索位置…" });
+  const reset = win.document.createXULElement("menuitem"); reset.id = "qs-reset-search-layout"; localize(reset, { label: "恢复默认搜索位置" });
+  const target = () => {
+    const tree = app.viewFor(win)?.tree;
+    const rows = win.ZoteroPane.getCollectionTreeRows?.() || tree?.view.getSelectedRows();
+    if (tree && !tree.closed && rows?.length === 1 && rows[0].isSearch?.()) return { tree, search: rows[0].ref };
+  };
+  const show = () => { command.hidden = reset.hidden = !target(); };
+  command.addEventListener("command", () => {
+    const current = target();
+    if (current) app.openOrganizationPicker(current.search, win, current.tree);
+  });
+  reset.addEventListener("command", () => {
+    const search = target()?.search;
+    if (search) app.layout.place(libraryKey(search.libraryID), search.key, null).catch(error => app.logError(error));
+  });
+  menu.append(command, reset); menu.addEventListener("popupshowing", show);
+  cleanups.push(() => { menu.removeEventListener("popupshowing", show); command.remove(); reset.remove(); });
+}
+
 export class SearchTreeAdapter {
-  constructor(win, app) {
-    this.win = win; this.app = app; this.native = app.nativeFor?.(win); this.view = win.ZoteroPane.collectionsView;
+  constructor(win, app, native = app.nativeFor?.(win)) {
+    this.win = win; this.app = app; this.native = native; this.view = (native?.pane || win.ZoteroPane).collectionsView;
     this.cleanups = []; this.queries = new Map(); this.parents = new Map(); this.searchChildren = new Map(); this.closed = false;
   }
   query(libraryID, key) { return this.queries.get(libraryID)?.get(key); }
@@ -161,6 +185,7 @@ export class SearchTreeAdapter {
   }
   async init() {
     await this.prepare();
+    if (this.closed) return this;
     patch(this.view, "_matchesFilter", original => (object, reset) => {
       const result = original.call(this.view, object, reset);
       if (!result.hasChildMatchingFilter && ["Collection", "Search"].includes(object._ObjectType)
@@ -201,7 +226,9 @@ export class SearchTreeAdapter {
       const [action, type, ids, extraData] = args;
       if (!this.closed && type === "search" && ids?.length && ["add", "modify", "delete"].includes(action)) {
         // Native search notifications only insert/remove flat rows, which would orphan descendants.
-        const selectID = action === "add" && ids.length === 1 && !extraData?.[ids[0]]?.skipSelect ? `S${ids[0]}` : null;
+        const selectID = action === "add" && ids.length === 1 && !extraData?.[ids[0]]?.skipSelect
+          && this.native?.pane?.isVisible !== false && (!Zotero.getActiveZoteroPane || Zotero.getActiveZoteroPane()?.collectionsView === this.view)
+          ? `S${ids[0]}` : null;
         const reentrant = this.refreshing && this.native?.collectionChanging;
         const refresh = this.refresh(selectID);
         // Do not wait on the selection handler that sent this notification.
@@ -245,16 +272,6 @@ export class SearchTreeAdapter {
       catch (error) { this.app.logError(error); }
       finally { this.drag = null; }
     }, this.cleanups);
-    const menu = this.win.document.getElementById("zotero-collectionmenu");
-    if (menu) {
-      const command = this.win.document.createXULElement("menuitem"); command.id = "qs-organize-search"; localize(command, { label: "组织搜索位置…" });
-      const reset = this.win.document.createXULElement("menuitem"); reset.id = "qs-reset-search-layout"; localize(reset, { label: "恢复默认搜索位置" });
-      const show = () => { command.hidden = reset.hidden = !this.view.selectedTreeRow?.isSearch(); };
-      command.addEventListener("command", () => this.app.openOrganizationPicker(this.view.selectedTreeRow.ref, this.win, this));
-      reset.addEventListener("command", () => { const search = this.view.selectedTreeRow.ref; this.app.layout.place(libraryKey(search.libraryID), search.key, null).catch(error => this.app.logError(error)); });
-      menu.append(command, reset); menu.addEventListener("popupshowing", show);
-      this.cleanups.push(() => { menu.removeEventListener("popupshowing", show); command.remove(); reset.remove(); });
-    }
     // The mounted VirtualizedTree gets the toggle callback as a React prop.
     this.view.forceUpdate?.(); await this.refresh(); return this;
   }
@@ -338,43 +355,52 @@ export class SearchTreeAdapter {
       do {
         this.queued = false;
         const selectID = this.preferredSelection; this.preferredSelection = null;
-        const selected = this.view.getSelectedRows().map(row => row.id), scroll = this.view.tree?._jsWindow?.scrollOffset || 0;
-        const selection = this.view.selection, focused = selection.focused;
         await this.prepare();
         if (this.closed) return;
-        let selectedPreferred;
-        try {
-          await this.view.reload();
-          if (!this.closed) {
-            selectedPreferred = selectID && await this.view.selectByID(selectID);
-            if (!selectedPreferred && selected.length === 1) {
-              if (await this.view.selectByID(selected[0], false) === false) this.view._selectAfterRowRemoval(focused);
-            } else if (!selectedPreferred && selected.length > 1) {
-              selection.clearSelection();
-              for (const id of selected) { const index = this.view.getRowIndexByID(id); if (index !== false) selection.toggleSelect(index); }
-              if (!selection.count) this.view._selectAfterRowRemoval(focused);
-            }
-          }
-        } finally {
-          // Zotero 10 reload() suppresses select events and leaves restoration to its caller.
-          selection.selectEventsSuppressed = false;
-        }
-        // A search-save notifier can be awaited by the current serial selection handler.
-        if (!this.closed && !this.native?.collectionChanging) await this.view._onSelectionChange();
-        if (!selectedPreferred) this.view.tree?._jsWindow?.scrollTo(scroll);
+        await this.reloadRows(selectID);
       } while (this.queued && !this.closed);
     })().finally(() => { this.refreshing = null; });
     return this.refreshing;
   }
-  async destroy() {
+  async reloadRows(preferred, restoring = false) {
+    const view = this.view, selection = view.selection, suppressed = selection.selectEventsSuppressed;
+    const selected = view.getSelectedRows().map(row => row.id), scroll = view.tree?._jsWindow?.scrollOffset || 0;
+    const focused = selection.focused, focusedID = view.getRow?.(focused)?.id;
+    const live = () => (!this.closed || restoring) && !this.win.closed && this.native?.pane?.loaded !== false;
+    let selectedPreferred, changed, wait;
+    try {
+      await view.reload();
+      if (!live()) return;
+      // Indices refer to the old tree. Even selectByID() skips a row already
+      // selected at that index, which can leave the wrong row focused.
+      if (selected.length || preferred) selection.clearSelection?.();
+      selectedPreferred = preferred && await view.selectByID(preferred);
+      if (!selectedPreferred && selected.length === 1) {
+        if (await view.selectByID(selected[0], false) === false) view._selectAfterRowRemoval(focused);
+      } else if (!selectedPreferred && selected.length > 1) {
+        const indexes = selected.map(id => view.getRowIndexByID(id)).filter(index => index !== false);
+        for (const index of indexes) selection.toggleSelect(index);
+        if (!indexes.length) view._selectAfterRowRemoval(focused);
+        else {
+          const index = view.getRowIndexByID(focusedID);
+          selection.focused = selection.pivot = indexes.includes(index) ? index : indexes[0];
+        }
+      }
+      // Unsuppressing triggers the native listener. Don't call it twice, or
+      // wait on the serial handler that caused a saved-search notification.
+      wait = !suppressed && !this.native?.collectionChanging && live();
+      if (wait && selection.selectEventsSuppressed) changed = view.waitForSelect?.();
+    } finally { selection.selectEventsSuppressed = suppressed; }
+    if (wait) await (changed || view._onSelectionChange());
+    if (live() && !selectedPreferred) view.tree?._jsWindow?.scrollTo(scroll);
+  }
+  async destroy(restore = true) {
+    if (this.closed) return;
     this.closed = true; this.drag = null; this.markDrop(null);
-    await this.refreshing?.catch(() => {});
+    if (restore) await this.refreshing?.catch(() => {});
     for (const cleanup of this.cleanups.splice(0).reverse()) cleanup();
-    if (this.win.closed) return;
+    if (!restore || this.win.closed || this.native?.pane?.loaded === false) return;
     this.view.forceUpdate?.();
-    try { await this.view.reload(); }
-    catch (error) { this.app.logError(error); }
-    finally { this.view.selection.selectEventsSuppressed = false; }
-    if (!this.native?.collectionChanging) await this.view._onSelectionChange().catch(error => this.app.logError(error));
+    await this.reloadRows(null, true).catch(error => this.app.logError(error));
   }
 }

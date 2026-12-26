@@ -6,7 +6,7 @@ import { DirectoryCounts } from "./directory-counts.mjs";
 import { OutlineService } from "./outline.mjs";
 import { Launcher } from "./launcher.mjs";
 import { NativeAdapter, patch } from "./native.mjs";
-import { SearchTreeAdapter } from "./tree.mjs";
+import { SearchTreeAdapter, installSearchMenu } from "./tree.mjs";
 import { LayoutStore } from "./layout.mjs";
 import { SavedQueryAdapter, savedQueryConditions, encodeSavedSpec } from "./saved-queries.mjs";
 import { ConfigStore } from "./config.mjs";
@@ -31,10 +31,10 @@ class Application {
     this.prefs = new Prefs(name => this.preferenceChanged(name), entries => this.config?.changed(entries).catch(error => {
       this.logError(error); this.sync?.say("pending", "配置保存失败，等待重试"); this.sync?.schedule();
     }));
-    this.search = new SearchService(this.prefs, { onInvalidate: () => this.invalidate(), directories: () => this.directoryRows(null), tabs: () => this.tabRows(null),
+    this.search = new SearchService(this.prefs, { onInvalidate: (type, ids) => this.invalidate(type, ids), directories: () => this.directoryRows(null), tabs: () => this.tabRows(null),
       outlines: spec => this.outline.search("", spec.outlineSource || { type: "all" }, { owner: this.search, win: this.mainWindowFor(null) || [...this.windows.keys()].find(win => !win.closed), onUpdate: () => {
         this.search.filterGeneration++; this.invalidate();
-        for (const entry of this.windows.values()) if (entry.native?.active && entry.native.currentSpec?.filters?.some(filter => filter.type === "outline")) entry.native.applyQuery(entry.native.currentSpec).catch(error => this.logError(error));
+        for (const { native } of this.libraryViews()) if (native?.active && native.currentSpec?.filters?.some(filter => filter.type === "outline")) native.applyQuery(native.currentSpec).catch(error => this.logError(error));
       } }) });
     this.locations = new LocationService({ onInvalidate: () => this.invalidate() });
     this.directoryCounts = new DirectoryCounts({ onInvalidate: () => this.invalidate() });
@@ -128,12 +128,12 @@ class Application {
     launcher.input.focus();
   }
   mainWindowFor(win) { return win?.ZoteroPane && !win.closed ? win : Zotero.getMainWindow(); }
-  plainContext(win) {
-    const pane = this.mainWindowFor(win)?.ZoteroPane, row = pane?.collectionsView?.selectedTreeRow;
+  plainContext(win, view) {
+    const pane = view || this.mainWindowFor(win)?.ZoteroPane, row = pane?.collectionsView?.selectedTreeRow;
     let readerLibraryID;
-    const reader = this.outline.context(win).reader;
+    const reader = !view && this.outline.context(win).reader;
     if (reader?.itemID) { try { readerLibraryID = Zotero.Items.getLibraryAndKeyFromID(reader.itemID).libraryID; } catch { /* The reader's item may have been removed. */ } }
-    let libraryID = readerLibraryID || pane?.getSelectedLibraryIDs?.()[0] || Zotero.Libraries.userLibraryID;
+    let libraryID = readerLibraryID || pane?.collectionsView?.getSelectedLibraryIDs?.()[0] || pane?.getSelectedLibraryIDs?.()[0] || Zotero.Libraries.userLibraryID;
     if (!["user", "group", "feed"].includes(Zotero.Libraries.get(libraryID)?.libraryType)) libraryID = Zotero.Libraries.userLibraryID;
     const lib = Zotero.Libraries.get(libraryID);
     const sameLibrary = row?.ref?.libraryID === libraryID;
@@ -142,34 +142,45 @@ class Application {
       searchName: sameLibrary && row?.isSearch?.() ? row.ref.name : undefined };
   }
   directoryContext(win) { return this.plainContext(this.mainWindowFor(win) || win); }
-  context(win) { return this.outline.context(win).reader ? this.plainContext(win) : this.windows.get(win)?.native?.origin?.context || this.plainContext(win); }
-  makeSpec(win, overrides = {}) { return this.search.makeQuery(win, overrides); }
+  context(win) { return this.outline.context(win).reader ? this.plainContext(win) : this.nativeFor(win)?.origin?.context || this.plainContext(win); }
+  makeSpec(win, overrides = {}, view) { return this.search.makeQuery(win, overrides, view); }
   launcherFor(win) { return this.windows.get(win || Zotero.getMainWindow())?.launcher; }
-  nativeFor(win) { return this.windows.get(win || Zotero.getMainWindow())?.native; }
+  *libraryViews() {
+    for (const entry of this.windows.values()) yield* entry.views.values();
+  }
+  viewFor(win) {
+    win ||= Zotero.getMainWindow();
+    const pane = win?.ZoteroPane;
+    return this.windows.get(win)?.views.get(pane?.libraryView || pane);
+  }
+  nativeFor(win) { return this.viewFor(win)?.native; }
   async ensureMainWindow(win, current = () => true) {
     if (!current()) return null;
     if (this.stopped) throw new Error(t("启动器已停用"));
-    const existing = this.mainWindowFor(win);
-    if (typeof existing?.ZoteroPane?.itemsView?.waitForLoad === "function") {
-      await this.registerWindow(existing);
-      if (!current()) return null;
-      if (!this.stopped && !existing.closed && this.nativeFor(existing)) return existing;
-    }
-    if (!this.mainWindowPromise) this.mainWindowPromise = (async () => {
-      if (!Zotero.getMainWindow()) Zotero.openMainWindow();
-      const deadline = Date.now() + 15000;
-      let main;
-      while (!this.stopped && Date.now() < deadline) {
-        main = Zotero.getMainWindow();
-        if (typeof main?.ZoteroPane?.itemsView?.waitForLoad === "function" && !main.closed) {
+    let main = this.mainWindowFor(win);
+    if (!main) Zotero.openMainWindow();
+    const deadline = Date.now() + 15000;
+    while (!this.stopped && current() && Date.now() < deadline) {
+      main ||= Zotero.getMainWindow();
+      if (main?.closed) break;
+      const pane = main?.ZoteroPane, tabs = main?.Zotero_Tabs;
+      if (pane && tabs) {
+        // A Zotero 11 reader-only window has no library. Create a tab only
+        // for an action that actually needs a library, never at startup.
+        if (pane.libraryViews && !pane.libraryView && !tabs.selectedIsLibrary) tabs.selectLibraryTab();
+        const view = tabs.selectedIsLibrary && pane.getLibraryView ? pane.getLibraryView(tabs.selectedID) : pane.libraryView || pane;
+        if (view?.itemsView?.waitForLoad && view.collectionsView?.waitForLoad && view.loaded !== false) {
           await this.registerWindow(main);
-          if (!this.stopped && !main.closed && this.nativeFor(main)) return main;
+          if (!current()) return null;
+          await this.registerLibraryView(main, view);
+          if (!this.stopped && !main.closed && this.nativeFor(main)?.pane === view) return main;
+          break;
         }
-        await Zotero.Promise.delay(25);
       }
-      throw new Error(t("主窗口未能准备就绪，请重试"));
-    })().finally(() => { this.mainWindowPromise = null; });
-    return this.mainWindowPromise;
+      await Zotero.Promise.delay(25);
+    }
+    if (!current()) return null;
+    throw new Error(t("主窗口未能准备就绪，请重试"));
   }
   watchWindow(win) {
     if (this.stopped || this.pendingWindows.has(win)) return;
@@ -186,34 +197,19 @@ class Application {
   async registerWindow(win) {
     if (this.stopped || !win || win.closed) return;
     if (this.windows.has(win)) return this.windows.get(win).ready;
-    const entry = { cleanups: [] }; this.windows.set(win, entry);
-    const cancelled = new Promise(resolve => { entry.cancel = resolve; });
+    const entry = { cleanups: [], views: new Map() }; this.windows.set(win, entry);
     entry.ready = (async () => {
       const main = !!win.ZoteroPane || win.document.documentElement?.getAttribute("windowtype") === "navigator:browser";
-      if (main) {
-        // A new main window mounts its item tree before creating the collection tree.
-        while (!this.stopped && !entry.removed && !win.closed && (typeof win.ZoteroPane?.itemsView?.waitForLoad !== "function"
-          || typeof win.ZoteroPane?.collectionsView?.waitForLoad !== "function")) {
-          await Promise.race([Zotero.Promise.delay(25), cancelled]);
-        }
-        if (this.stopped || entry.removed || win.closed) return;
-        await Promise.race([win.ZoteroPane.collectionsView.waitForLoad(), cancelled]);
-        if (this.stopped || entry.removed || win.closed) return;
-        await Promise.race([win.ZoteroPane.itemsView.waitForLoad(), cancelled]);
-      }
-      if (this.stopped || entry.removed || win.closed) return;
       entry.launcher = new Launcher(win, this);
       if (main) {
-        entry.native = await new NativeAdapter(win, this).init();
-        if (this.stopped || entry.removed || win.closed) return;
-        entry.tree = await new SearchTreeAdapter(win, this).init();
-        if (this.stopped || entry.removed || win.closed) return;
-        patch(win.Zotero_Tabs, "showTabsMenu", original => (visible, button) => {
-          if (visible === false) return original.call(win.Zotero_Tabs, visible, button);
+        installSearchMenu(win, this, entry.cleanups);
+        const tabs = win.Zotero_Tabs;
+        patch(tabs, "showTabsMenu", original => (visible, button) => {
+          if (visible === false) return original.call(tabs, visible, button);
           if (entry.launcher.isOpen && entry.launcher.switchMode === "tabs") entry.launcher.hide(); else entry.launcher.showSwitch("tabs");
         }, entry.cleanups);
-        patch(win.Zotero_Tabs, "select", original => (...args) => {
-          const result = original.apply(win.Zotero_Tabs, args);
+        patch(tabs, "select", original => (...args) => {
+          const result = original.apply(tabs, args);
           this.recordTabVisit(win);
           return result;
         }, entry.cleanups);
@@ -228,38 +224,99 @@ class Application {
       const focus = () => { this.sync.schedule(); this.recordTabVisit(win); };
       win.addEventListener("focus", focus);
       entry.cleanups.push(() => win.removeEventListener("focus", focus));
+      if (main) {
+        const pane = win.ZoteroPane;
+        // Enumerate existing tabs on installation or re-enable. New tabs
+        // arrive separately through onLibraryViewLoad.
+        const views = pane.libraryViews || [pane];
+        await Promise.all(views.filter(view => view.loaded !== false).map(view => this.registerLibraryView(win, view)));
+      }
     })();
     try { await entry.ready; } catch (error) { await this.unregisterWindow(win); throw error; }
   }
-  async unregisterWindow(win) {
+  async registerLibraryView(win, pane) {
+    if (!pane || pane.loaded === false || this.stopped || win.closed) return;
+    if (!this.windows.has(win)) await this.registerWindow(win);
+    const entry = this.windows.get(win);
+    if (!entry || entry.removed || pane.loaded === false || this.stopped || win.closed) return;
+    if (entry.views.has(pane)) return entry.views.get(pane).ready;
+    const state = {};
+    entry.views.set(pane, state);
+    const cancelled = new Promise(resolve => { state.cancel = resolve; });
+    const current = () => !this.stopped && !entry.removed && !win.closed && pane.loaded !== false && entry.views.get(pane) === state;
+    state.ready = (async () => {
+      // The hook runs immediately before Zotero starts restoring a library tab.
+      // Let restoration finish before rebuilding or selecting any tree rows.
+      await Promise.resolve();
+      if (!current()) return;
+      if (pane.waitForLibraryTabState) await Promise.race([pane.waitForLibraryTabState(), cancelled]);
+      while (current() && (!pane.itemsView?.waitForLoad || !pane.collectionsView?.waitForLoad)) {
+        await Promise.race([Zotero.Promise.delay(25), cancelled]);
+      }
+      if (!current()) return;
+      await Promise.race([Promise.all([pane.collectionsView.waitForLoad(), pane.itemsView.waitForLoad()]), cancelled]);
+      if (!current()) return;
+      state.native = new NativeAdapter(win, this, pane);
+      await state.native.init();
+      if (!current()) return;
+      state.tree = new SearchTreeAdapter(win, this, state.native);
+      await state.tree.init();
+      if (current() && pane.waitForLibraryTabState) {
+        // An unavailable restored query must not take down library navigation.
+        try { await state.native.restoreSearch(); }
+        catch (error) { if (current()) this.logError(error); }
+      }
+    })();
+    try { await state.ready; }
+    catch (error) {
+      if (!current()) return;
+      await this.unregisterLibraryView(win, pane);
+      throw error;
+    }
+  }
+  async unregisterLibraryView(win, pane, restore = false) {
+    const entry = this.windows.get(win), state = entry?.views.get(pane);
+    if (!state) return;
+    entry.views.delete(pane); state.cancel();
+    const reveal = entry.reveal?.view === pane.collectionsView ? entry.reveal?.cancel() : null;
+    // On disable, restore the filter before rebuilding the collection tree.
+    // On tab close, both sets of hooks must come off synchronously.
+    const native = state.native?.destroy(restore);
+    const tree = restore ? Promise.resolve(native).finally(() => state.tree?.destroy(true)) : state.tree?.destroy(false);
+    await Promise.all([native, tree, reveal]);
+    this.releaseOutlineSearch();
+  }
+  async unregisterWindow(win, restore = false) {
     const pending = this.pendingWindows.get(win);
     if (pending) { win.removeEventListener("load", pending); this.pendingWindows.delete(win); }
     const entry = this.windows.get(win); if (!entry) return;
-    entry.removed = true; entry.cancel?.(); await entry.ready?.catch(() => {});
-    if (this.windows.get(win) !== entry) return;
-    await entry.reveal?.cancel();
+    if (entry.removed) return entry.closing;
+    entry.removed = true;
+    entry.closing = Promise.all([...entry.views.keys()].map(pane => this.unregisterLibraryView(win, pane, restore)));
+    await entry.closing;
     this.windows.delete(win);
     for (const cleanup of entry.cleanups.splice(0).reverse()) cleanup();
     entry.keys?.destroy(); if (entry.launcher) entry.launcher.onHide = null;
-    entry.launcher?.destroy(); await entry.tree?.destroy(); await entry.native?.destroy();
+    entry.launcher?.destroy();
     this.commands?.dispose(win);
     win.document.getElementById("qs-style")?.remove();
   }
-  invalidate() {
+  invalidate(type, ids) {
     this.savedQueries?.refresh();
+    for (const { native } of this.libraryViews()) native?.invalidate();
     for (const entry of this.windows.values()) {
-      entry.native?.invalidate();
+      if (type === "file") entry.launcher?.pdfPreview?.invalidate(ids);
       if (entry.launcher?.isOpen) entry.launcher.schedule(90, entry.launcher.mode === "outline");
     }
   }
   releaseOutlineSearch() {
-    if (![...this.windows.values()].some(entry => entry.launcher?.isOpen && entry.launcher.outlineContext
-      || entry.native?.currentSpec?.filters?.some(filter => filter.type === "outline"))) this.outline.release(this.search);
+    if (![...this.windows.values()].some(entry => entry.launcher?.isOpen && entry.launcher.outlineContext)
+      && ![...this.libraryViews()].some(({ native }) => native?.currentSpec?.filters?.some(filter => filter.type === "outline"))) this.outline.release(this.search);
   }
   layoutChanged() {
     this.savedQueries?.refresh();
+    for (const { tree } of this.libraryViews()) tree?.refresh().catch(error => this.logError(error));
     for (const entry of this.windows.values()) {
-      entry.tree?.refresh().catch(error => this.logError(error));
       if (entry.launcher?.isOpen) entry.launcher.schedule();
     }
     this.sync?.schedule();
@@ -278,15 +335,19 @@ class Application {
       if (name === "clipboardSearch" && !this.prefs.get(name)) entry.launcher?.finishClipboardDraft();
       if (name.endsWith("Shortcut")) entry.keys?.refresh();
       if (name.endsWith("Prefix")) entry.launcher?.updatePrefixes();
-      if (name.endsWith("Prefix")) entry.native?.updatePrefixes().catch(error => this.logError(error));
-      if (name === "language") { entry.native?.invalidate(); entry.launcher?.pdfPreview?.refreshLanguage(); }
+      if (name === "language") entry.launcher?.pdfPreview?.refreshLanguage();
       installStyle(win.document, this.prefs);
-      if (name === "highlightColor") entry.native?.updateSidebar();
       if (entry.launcher?.isOpen) entry.launcher.schedule();
-      if (["fields", "sources", "recursive"].includes(name) && entry.native?.active) {
-        const spec = entry.native.spec(entry.native.searchbox.value);
-        spec.nativeConditions = entry.native.currentSpec?.nativeConditions;
-        entry.native.applyQuery(spec).catch(error => this.logError(error));
+    }
+    for (const { native } of this.libraryViews()) {
+      if (!native) continue;
+      if (name.endsWith("Prefix")) native.updatePrefixes().catch(error => this.logError(error));
+      if (name === "language") native.invalidate();
+      if (name === "highlightColor") native.updateSidebar();
+      if (["fields", "sources", "recursive"].includes(name) && native.active) {
+        const spec = native.spec(native.searchbox.value);
+        spec.nativeConditions = native.currentSpec?.nativeConditions;
+        native.applyQuery(spec).catch(error => this.logError(error));
       }
     }
     this.refreshPreferences();
@@ -451,33 +512,52 @@ class Application {
     return this.search.search(this.makeSpec(null, { text: "", scope }), { limit });
   }
   async selectDirectory(row, current = () => true) {
+    current = this.guardLibrary(row.win, current);
     if (!current()) return false;
     const win = await this.ensureMainWindow(row.win, current);
     if (!current()) return false;
-    win.Zotero_Tabs.select("zotero-pane");
+    const pane = win.ZoteroPane.libraryView || win.ZoteroPane;
+    current = this.guardLibrary(win, current);
+    win.Zotero_Tabs.select(pane.tabID || "zotero-pane");
+    const tree = pane.collectionsView;
     const collectionID = row.kind === "collection" && (row.collectionID || Zotero.Collections.getIDFromLibraryAndKey(row.libraryID, row.key));
     if (row.kind === "collection" && !collectionID) throw new Error(t("文件夹已删除或尚未同步"));
     const id = row.kind === "collection" ? `C${collectionID}` : row.kind === "search" ? `S${row.searchID || Zotero.Searches.getIDFromLibraryAndKey(row.libraryID, row.key)}` : row.kind === "feeds" ? "F1" : `L${row.libraryID}`;
     if (["feed", "feeds"].includes(row.kind)) {
-      const index = win.ZoteroPane.collectionsView.getRowIndexByID("F1");
-      if (index !== false && !win.ZoteroPane.collectionsView.isContainerOpen(index)) await win.ZoteroPane.collectionsView.toggleOpenState(index);
+      const index = tree.getRowIndexByID("F1");
+      if (index !== false && !tree.isContainerOpen(index)) await tree.toggleOpenState(index);
       if (!current()) return false;
     }
-    await win.ZoteroPane.collectionsView.selectByID(id);
+    await this.selectSingleRow(win, tree, id);
     if (!current()) return false;
-    const success = win.ZoteroPane.collectionsView.selectedTreeRow?.id === id;
+    const success = tree.selectedTreeRow?.id === id;
     if (success) {
-      win.focus(); win.ZoteroPane.collectionsView.focus();
+      win.focus(); tree.focus();
       if (row.itemID) await this.revealLocations(win, row.itemID, current);
     }
     return current() && success;
   }
+  guardLibrary(win, current) {
+    const view = win?.ZoteroPane?.libraryView;
+    if (!view) return current;
+    const visible = view.isVisible;
+    return () => current() && !win.closed && view.loaded !== false && win.ZoteroPane.libraryView === view && (!visible || view.isVisible);
+  }
+  async selectSingleRow(win, tree, id) {
+    // selectByID alone keeps other selected rows when the target is in the set.
+    if (tree.getSelectedRows?.().length > 1 && tree.getSelectedRows().some(row => row.id === id)) {
+      return this.nativeFor(win).selectRows([id]);
+    }
+    return tree.selectByID(id);
+  }
   async revealLocations(win, itemID, current = () => true) {
-    const entry = this.windows.get(win), view = win.ZoteroPane.collectionsView;
+    const entry = this.windows.get(win), pane = win.ZoteroPane.libraryView || win.ZoteroPane, view = pane.collectionsView;
+    current = this.guardLibrary(win, current);
     if (!current() || !entry || entry.removed || this.stopped || win.closed) return;
     const version = entry.revealVersion = (entry.revealVersion || 0) + 1;
-    const rowID = view.selectedTreeRow?.id, selected = win.ZoteroPane.getSelectedItems(true).join(",");
-    const sameSelection = () => !win.closed && view.selectedTreeRow?.id === rowID && win.ZoteroPane.getSelectedItems(true).join(",") === selected;
+    const selectedIDs = () => (pane.itemsView?.getSelectedItems?.(true) ?? pane.getSelectedItems(true)).join(",");
+    const rowID = view.selectedTreeRow?.id, selected = selectedIDs();
+    const sameSelection = () => !win.closed && pane.loaded !== false && view.selectedTreeRow?.id === rowID && selectedIDs() === selected;
     // Native tree focus is deferred and clears collection highlights on blur.
     await Zotero.Promise.delay(0);
     if (!current()) return;
@@ -492,12 +572,13 @@ class Application {
     let timer, releaseTimer, painting, cancelled = false;
     const paint = () => painting ||= view.setHighlightedRows(ids).finally(() => { painting = null; });
     const reveal = {
+      view,
       refresh: () => {
         if (cancelled) return;
         // Native Ctrl/Option keyup clears the highlight; repaint after its handler.
         win.clearTimeout(releaseTimer);
         releaseTimer = win.setTimeout(() => {
-          if (!cancelled && entry.reveal === reveal && !entry.removed && !this.stopped && !entry.launcher?.isOpen && win.Zotero_Tabs.selectedID === "zotero-pane" && sameSelection()) {
+          if (!cancelled && entry.reveal === reveal && !entry.removed && !this.stopped && !entry.launcher?.isOpen && pane.isVisible !== false && (win.Zotero_Tabs.selectedIsLibrary ?? win.Zotero_Tabs.selectedID === "zotero-pane") && sameSelection()) {
             paint().catch(error => this.logError(error));
           }
         }, 0);
@@ -524,7 +605,7 @@ class Application {
   }
   recordTabVisit(win) {
     const tab = win.Zotero_Tabs?._tabs.find(tab => tab.id === win.Zotero_Tabs.selectedID);
-    if (!win.reader && (!tab || tab.id === "zotero-pane")) return;
+    if (!win.reader && (!tab || (win.Zotero_Tabs.isLibraryTab ? win.Zotero_Tabs.isLibraryTab(tab.id) : tab.id === "zotero-pane"))) return;
     const visit = { time: Date.now(), order: ++this.visitSequence };
     if (win.reader) this.readerVisits.set(win, visit);
     else { if (!this.tabVisits.has(win)) this.tabVisits.set(win, new Map()); this.tabVisits.get(win).set(tab.id, visit); }
@@ -557,7 +638,7 @@ class Application {
     const words = literal ? [] : tokenize(text).map(normalize), rows = [];
     for (const owner of Zotero.getMainWindows()) {
       for (const tab of owner.Zotero_Tabs._tabs) {
-        if (tab.id === "zotero-pane") continue;
+        if (owner.Zotero_Tabs.isLibraryTab ? owner.Zotero_Tabs.isLibraryTab(tab.id) : tab.id === "zotero-pane") continue;
         let item, data;
         if (tab.data?.itemID) { try { item = await topItem(tab.data.itemID); data = await this.search.getMetadata(item); } catch { /* Keep existing tabs searchable when their item is unavailable. */ } }
         const visit = this.tabVisits.get(owner)?.get(tab.id);
@@ -600,8 +681,9 @@ class Application {
     const item = await topItem(row.itemID);
     Zotero.launchURL(itemWebURL(item)); return true;
   }
-  async locateItems(rows, current = () => true) {
+  async locateItems(rows, current = () => true, owner) {
     const cancelled = { count: 0, failed: rows, cancelled: true };
+    current = this.guardLibrary(rows[0]?.win || owner, current);
     if (!current()) return cancelled;
     const loaded = await Promise.allSettled(rows.map(row => topItem(row.itemID))), valid = [], failed = [];
     if (!current()) return cancelled;
@@ -611,53 +693,59 @@ class Application {
     }
     const first = valid[0]?.row;
     if (!first) return { count: 0, failed };
-    const opened = await this.openItem(first, { locate: true, current });
+    const opened = await this.openItem(first, { locate: true, current, owner });
     if (!current()) return cancelled;
     if (!opened) return { count: 0, failed: rows };
-    const win = await this.ensureMainWindow(first.win, current);
+    const win = await this.ensureMainWindow(first.win || owner, current);
     if (!current()) return cancelled;
-    const pane = win.ZoteroPane, selected = pane.collectionsView.selectedTreeRow;
+    current = this.guardLibrary(win, current);
+    const pane = win.ZoteroPane.libraryView || win.ZoteroPane, selected = pane.collectionsView.selectedTreeRow;
     const members = valid.map(entry => entry.item).filter(item => item.libraryID === selected.ref?.libraryID && (!selected.isCollection?.() || item.getCollections().includes(selected.ref.id)));
     await pane.itemsView.selectItems([...new Set(members.map(item => item.id))]);
     if (!current()) return cancelled;
-    const selectedIDs = new Set(pane.getSelectedItems(true));
+    const selectedIDs = new Set(pane.itemsView.getSelectedItems?.(true) ?? pane.getSelectedItems(true));
     for (const entry of valid) if (!selectedIDs.has(entry.item.id)) failed.push(entry.row);
     pane.itemsView.focus(); await this.revealLocations(win, valid.map(entry => entry.item.id), current);
     if (!current()) return cancelled;
     return { count: rows.length - failed.length, failed };
   }
-  async openItem(row, { locate = false, location, current = () => true } = {}) {
+  async openItem(row, { locate = false, location, current = () => true, owner } = {}) {
+    owner = row.win || owner;
+    if (locate || location) current = this.guardLibrary(owner, current);
     if (!current()) return false;
     const item = await topItem(row.itemID);
     if (!current()) return false;
-    const win = await this.ensureMainWindow(row.win, current);
+    const win = !locate && !location && this.mainWindowFor(owner) || await this.ensureMainWindow(owner, current);
     if (!current()) return false;
     if (locate || location) {
+      current = this.guardLibrary(win, current);
+      const pane = win.ZoteroPane.libraryView || win.ZoteroPane;
+      const selected = () => (pane.itemsView.getSelectedItems?.(true) ?? pane.getSelectedItems(true)).includes(item.id);
       if (!location) {
         const locations = await this.locations.get(item);
         if (!current()) return false;
         if (locations.status !== "ready") throw new Error(locations.error || t("位置暂不可用"));
         location = locations.locations[0];
       }
-      win.Zotero_Tabs.select("zotero-pane");
+      win.Zotero_Tabs.select(pane.tabID || "zotero-pane");
       if (location) {
         if (location.kind === "feed") {
           if (!await this.selectDirectory({ ...location, win }, current) || !current()) return false;
-          await win.ZoteroPane.itemsView.selectItem(item.id); return current() && win.ZoteroPane.getSelectedItems(true).includes(item.id);
+          await pane.itemsView.selectItem(item.id); return current() && selected();
         }
         if (!item.getCollections().includes(location.collectionID)) throw new Error(t("条目已不在此文件夹中，正在刷新位置"));
-        await win.ZoteroPane.collectionsView.selectByID(`C${location.collectionID}`);
+        await this.selectSingleRow(win, pane.collectionsView, `C${location.collectionID}`);
         if (!current()) return false;
-        if (win.ZoteroPane.collectionsView.selectedTreeRow?.id !== `C${location.collectionID}`) return false;
-        await win.ZoteroPane.itemsView.selectItem(item.id);
+        if (pane.collectionsView.selectedTreeRow?.id !== `C${location.collectionID}`) return false;
+        await pane.itemsView.selectItem(item.id);
         if (!current()) return false;
-        const success = win.ZoteroPane.getSelectedItems(true).includes(item.id);
-        if (success) { win.focus(); win.ZoteroPane.itemsView.focus(); await this.revealLocations(win, item.id, current); }
+        const success = selected();
+        if (success) { win.focus(); pane.itemsView.focus(); await this.revealLocations(win, item.id, current); }
         return current() && success;
       }
-      await win.ZoteroPane.selectItem(item.id);
+      await win.ZoteroPane.selectItem(item.id, { libraryView: win.ZoteroPane.libraryView, noTabSwitch: true });
       if (!current()) return false;
-      const success = win.ZoteroPane.getSelectedItems(true).includes(item.id);
+      const success = selected();
       if (success) win.focus();
       return success;
     }
@@ -668,8 +756,16 @@ class Application {
       if (!current()) return false;
       attachment = attachments.find(candidate => ["pdf", "epub"].includes(candidate.attachmentReaderType));
     }
-    if (attachment) { await Zotero.Reader.open(attachment.id, null, { allowDuplicate: false }); }
-    else { await win.ZoteroPane.selectItem(item.id); if (!current() || !win.ZoteroPane.getSelectedItems(true).includes(item.id)) return false; win.focus(); }
+    if (attachment) { await Zotero.Reader.open(attachment.id, null, { allowDuplicate: false, window: win }); }
+    else {
+      const target = await this.ensureMainWindow(win, current);
+      if (!current()) return false;
+      const libraryView = target.ZoteroPane.libraryView;
+      target.Zotero_Tabs.select(libraryView?.tabID || "zotero-pane");
+      await target.ZoteroPane.selectItem(item.id, { libraryView, noTabSwitch: true });
+      if (!current() || !target.ZoteroPane.getSelectedItems(true).includes(item.id)) return false;
+      target.focus();
+    }
     if (!current()) return false;
     this.prefs.set("recentItems", [item.id, ...this.prefs.get("recentItems").filter(id => id !== item.id)].slice(0, 200));
     return true;
@@ -681,7 +777,6 @@ class Application {
       this.clipboard?.destroy();
       this.globalWindowWait?.cancel(); this.globalWindowWait = this.globalWindowPromise = null;
       if (this.globalWindow && !this.globalWindow.closed) this.globalWindow.close();
-      for (const entry of this.windows.values()) entry.cancel?.();
       if (this.windowListener) Services.wm.removeListener(this.windowListener);
       for (const [win, loaded] of this.pendingWindows) win.removeEventListener("load", loaded);
       this.pendingWindows.clear(); await this.sync?.stop();
@@ -691,7 +786,7 @@ class Application {
         if (root) await root.qsFlushCredential?.(true);
       }
       if (this.paneID) Zotero.PreferencePanes.unregister(this.paneID);
-      for (const win of [...this.windows.keys()]) await this.unregisterWindow(win);
+      for (const win of [...this.windows.keys()]) await this.unregisterWindow(win, true);
       this.search.destroy(); this.locations.destroy(); this.directoryCounts.destroy(); await this.outline.destroy(); await this.layout.destroy(); await this.config?.destroy();
       this.savedQueries?.destroy();
       this.commands?.destroy();
@@ -705,6 +800,8 @@ export async function start(data) {
   app = new Application(data); Zotero.QuickSwitcherRuntime = app;
   try { await app.init(); } catch (error) { await stop(); throw error; }
 }
-export async function registerWindow(win) { return app?.registerWindow(win); }
+export async function registerWindow(win) { if (app?.windowListener) return app.registerWindow(win); }
 export async function unregisterWindow(win) { return app?.unregisterWindow(win); }
+export async function registerLibraryView(win, view) { if (app?.windowListener) return app.registerLibraryView(win, view); }
+export async function unregisterLibraryView(win, view) { return app?.unregisterLibraryView(win, view); }
 export async function stop() { if (app) { const current = app; app = null; try { await current.stop(); } finally { if (Zotero.QuickSwitcherRuntime === current) delete Zotero.QuickSwitcherRuntime; } } }

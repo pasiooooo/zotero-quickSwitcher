@@ -1498,7 +1498,7 @@ export class Launcher {
     const rows = this.chosenRows(), failed = [], current = this.actionCurrent({ navigate: true });
     try {
       if (options.locate && this.mode === "items" && this.app.locateItems) {
-        const result = await this.app.locateItems(rows, current);
+        const result = await this.app.locateItems(rows, current, this.win);
         failed.push(...(result.failed || []));
       } else for (const [index, row] of rows.entries()) {
         if (!current()) return;
@@ -1598,8 +1598,8 @@ export class Launcher {
         if (this.outlineContext.type !== "pdf" || row.attachmentID !== this.outlineContext.attachmentID) throw new Error(t("当前 PDF 已改变，请重新打开大纲切换"));
         success = await this.app.outline.open(row, { split: shifted, reader: this.outlineContext.reader });
       } else if (this.switchMode === "directories") success = await this.app.selectDirectory(shifted ? await this.app.parentDirectory({ ...row, win: this.win }) : { ...row, win: this.win }, current);
-      else if (directory) success = await this.app.selectDirectory({ ...directory, itemID: row.itemID, win: row.win }, current);
-      else if (location) success = await this.app.openItem(row, { locate: true, location, current });
+      else if (directory) success = await this.app.selectDirectory({ ...directory, itemID: row.itemID, win: row.win || this.win }, current);
+      else if (location) success = await this.app.openItem(row, { locate: true, location, current, owner: this.win });
       else if (pickers.includes(this.mode)) {
         if (this.directoryChoice) success = await this.directoryChoice(row);
         else {
@@ -1610,12 +1610,12 @@ export class Launcher {
         if (!row.isDocument) this.useFilter("outline", row, this.query().activeFilter); return;
       } else if (this.mode === "outline" && !locate) {
         if (!row.location) return;
-        if (!this.app.outline.reader(row.attachmentID)) await this.app.ensureMainWindow(this.win);
+        if (!this.win?.Zotero_Tabs && !this.app.outline.reader(row.attachmentID)) await this.app.ensureMainWindow(this.win);
         success = await this.app.outline.open(row);
       } else if (this.mode === "tabs" && this.query().activeFilter?.type === "tabs" && !locate) { this.useFilter("tabs", row, this.query().activeFilter); return; }
       else if ((this.mode === "tabs" || row.kind === "reader") && !locate) success = await this.app.openTab(row);
       else if (shifted && !locate && !location) success = await this.app.openPDFWindow(row);
-      else success = await this.app.openItem(row, { locate, location, current });
+      else success = await this.app.openItem(row, { locate, location, current, owner: this.win });
       if (success !== false) { if (!batch && current()) this.hide({ restoreFocus: false }); return true; }
       if (current()) this.message("定位已取消"); return false;
     } catch (error) { if (current()) this.message(error?.message || "打开失败", true); return false; }
@@ -1632,11 +1632,16 @@ export class Launcher {
     try {
       const spec = this.spec();
       signature = JSON.stringify(spec);
-      const main = await this.app.ensureMainWindow(this.win);
+      const startingView = this.win?.ZoteroPane?.libraryView;
+      const main = await this.app.ensureMainWindow(this.win, current);
       if (!current()) return false;
-      const success = await this.app.nativeFor(main).applyQuery(spec);
-      if (!current() || success === false) return false;
+      const native = this.app.nativeFor(main);
+      if (!native || startingView && native.pane !== startingView) return false;
+      const success = await native.applyQuery(spec);
+      if (!current() || success === false || native.closed) return false;
       if (main.closed) throw new Error(t("主窗口已关闭，请重试"));
+      if (native.pane?.tabID && main.ZoteroPane.libraryView !== native.pane) return false;
+      if (main.Zotero_Tabs && !main.Zotero_Tabs.selectedIsLibrary) main.Zotero_Tabs.select(native.pane?.tabID || "zotero-pane");
       main.focus(); this.hide({ restoreFocus: false }); return true;
     } catch (error) { if (current()) this.message(error.message, true); return false; }
   }
@@ -1658,7 +1663,7 @@ export class Launcher {
     this.queueFill();
   }
   disposePDF() {
-    this.pdfPreview?.destroy(); this.pdfPreview = null; this.pdfPreviewKey = null; this.pdfPreviewSource = null;
+    this.pdfPreview?.destroy(); this.pdfPreview = null;
   }
   clearPreview() { this.cancelPickerPreview(); this.disposePDF(); this.preview.replaceChildren(); }
   cancelPickerPreview() {
@@ -1759,29 +1764,21 @@ export class Launcher {
     const byline = row.authors || row.year ? h(doc, "p", { class: "qs-muted qs-byline" }, [authorText && icon(doc, "author"), authorText, authorText && yearText ? " · " : null, yearText]) : null;
     const sources = this.sourceNodes(row);
     const abstract = row.abstract ? h(doc, "p", { class: "qs-abstract", text: row.abstract }) : null;
-    const pdfKey = row.itemID ? `${row.itemID}:${row.attachmentID || ""}` : null;
-    const pdfSource = row.kind === "outline" ? row.outlineKey : row.kind === "tab" ? row.tabID : row.kind === "reader" ? row.reader : null;
-    if (pdfKey !== this.pdfPreviewKey || pdfSource !== this.pdfPreviewSource) {
-      this.disposePDF();
+    const previous = this.pdfPreview?.row;
+    if (!sameResult(row, previous) || row.itemID !== previous.itemID || row.attachmentID !== previous.attachmentID || row.pageIndex !== previous.pageIndex) {
       this.preview.scrollTop = 0;
-      if (pdfKey) {
-        this.pdfPreviewKey = pdfKey;
-        this.pdfPreviewSource = pdfSource;
-        this.pdfPreview = new PDFPreview(this.win, { onClose: () => this.hide(), onScroll: delta => this.preview.scrollBy(0, delta) });
+      if (!row.itemID) this.disposePDF();
+      else {
+        this.pdfPreview ||= new PDFPreview(this.win, { onClose: () => this.hide(), onScroll: delta => this.preview.scrollBy(0, delta) });
         this.pdfPreview.load(row);
       }
     }
-    if (this.pdfPreview?.root.parentNode === this.preview) {
-      for (const child of [...this.preview.childNodes]) if (child !== this.pdfPreview.root) child.remove();
-      this.preview.insertBefore(heading, this.pdfPreview.root);
-      if (byline) this.preview.insertBefore(byline, this.pdfPreview.root);
-      if (sources) this.preview.insertBefore(sources, this.pdfPreview.root);
-    } else {
-      this.preview.replaceChildren(heading);
-      if (byline) this.preview.append(byline);
-      if (sources) this.preview.append(sources);
-      if (this.pdfPreview) this.preview.append(this.pdfPreview.root);
-    }
+    // Moving a mounted iframe, even via replaceChildren, reloads its document.
+    const pdf = this.pdfPreview?.root, header = [heading, byline, sources].filter(Boolean);
+    if (pdf?.parentNode === this.preview) {
+      for (const child of [...this.preview.childNodes]) if (child !== pdf) child.remove();
+      this.preview.prepend(...header);
+    } else this.preview.replaceChildren(...header, ...(pdf ? [pdf] : []));
     const locations = h(doc, "div", { class: "qs-preview-locations" }); this.preview.append(locations);
     if (row.itemID) {
       const result = row.locationResult || await this.app.locations.get(row.itemID);

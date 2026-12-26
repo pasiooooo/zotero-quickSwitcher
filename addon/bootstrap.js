@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Bootstrap follows Zotero's Make It Red / Zotero 10 plugin lifecycle.
+// Window hooks run once per window. Zotero 11 also mounts library views independently.
 var chromeHandle;
 var pluginScope;
 
@@ -30,7 +30,12 @@ async function startup(data) {
     TextEncoder: win.TextEncoder, TextDecoder: win.TextDecoder,
     structuredClone: win.structuredClone.bind(win),
   };
-  Services.scriptloader.loadSubScript(data.rootURI + "content/quickswitcher.js", pluginScope, "UTF-8");
+  const scriptURL = data.rootURI + "content/quickswitcher.js";
+  if (typeof Services.scriptloader.loadSubScriptWithOptions === "function") {
+    Services.scriptloader.loadSubScriptWithOptions(scriptURL, { target: pluginScope, charset: "UTF-8", allowUnsafeURL: true });
+  } else {
+    Services.scriptloader.loadSubScript(scriptURL, pluginScope, "UTF-8");
+  }
   await pluginScope.QuickSwitcher.start(data);
 }
 
@@ -39,6 +44,12 @@ async function onMainWindowLoad({ window }) {
 }
 async function onMainWindowUnload({ window }) {
   await pluginScope?.QuickSwitcher.unregisterWindow(window);
+}
+async function onLibraryViewLoad({ window, libraryView }) {
+  await pluginScope?.QuickSwitcher.registerLibraryView(window, libraryView);
+}
+async function onLibraryViewUnload({ window, libraryView }) {
+  await pluginScope?.QuickSwitcher.unregisterLibraryView(window, libraryView);
 }
 async function shutdown() {
   var stoppingScope = pluginScope;

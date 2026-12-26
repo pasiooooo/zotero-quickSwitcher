@@ -104,13 +104,13 @@
 .qs-dialog > .qs-status { flex: none; padding: 8px 16px; font-variant-numeric: tabular-nums; }
 .qs-dialog > .qs-status:empty { padding-block: 5px; }
 /* Override Zotero's window-themed field gradient when the plugin has its own theme. */
-:is(.qs-root, .qs-prefs) menulist {
+:is(.qs-root, .qs-prefs) menulist:where(:not([data-pref="language"])) {
   appearance: none; background: var(--qs-bg); color: var(--qs-text); border: 1px solid var(--qs-edge); border-radius: 6px;
   box-shadow: var(--qs-shadow); padding: 3px 9px; cursor: pointer;
 }
 :is(.qs-root, .qs-prefs) menulist:not([disabled]):hover { border-color: var(--qs-muted); }
 :is(.qs-root, .qs-prefs) menulist[open="true"] { border-color: var(--qs-accent); }
-:is(.qs-root, .qs-prefs) menupopup { --panel-background: var(--qs-bg); --panel-color: var(--qs-text); --panel-border-color: var(--qs-border); color: var(--qs-text); background-color: var(--qs-bg); }
+:is(.qs-root, .qs-prefs) menupopup { --panel-background: var(--qs-bg); --panel-background-color: var(--qs-bg); --panel-color: var(--qs-text); --panel-border-color: var(--qs-border); color: var(--qs-text); background-color: var(--qs-bg); }
 :is(.qs-root, .qs-prefs) menupopup::part(content) { background-color: var(--qs-bg); color: var(--qs-text); border-color: var(--qs-border); }
 :is(.qs-root, .qs-prefs) menuitem { color: var(--qs-text); }
 :is(.qs-root, .qs-prefs) menuitem[_moz-menuactive="true"] { background-color: var(--qs-selected); }
@@ -225,9 +225,18 @@ mark[data-qs-mark] { padding: 0; }
 .qs-preview h3 { font-size: 16px; font-weight: 630; line-height: 1.45; margin: 0 0 8px; overflow-wrap: anywhere; }
 .qs-preview h4 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; padding-top: 12px; border-top: 1px solid var(--qs-border); }
 .qs-preview-locations { display: flex; flex-direction: column; gap: 5px; margin-block: 12px; }
-.qs-pdf-preview { margin-top: 12px; min-width: 0; }
+.qs-pdf-preview { position: relative; margin-top: 12px; min-width: 0; }
+/* Reserve an A4 sheet and the pager before file I/O. Keep the pager if a later page fails. */
+.qs-pdf-preview:is([data-state="loading"], [data-page]) {
+  display: grid; box-sizing: content-box; aspect-ratio: 210 / 297; padding-bottom: 34px;
+}
 .qs-pdf-status { color: var(--qs-muted); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
-.qs-pdf-frame { display: block; border: 0; width: 100%; height: 120px; }
+.qs-pdf-preview:is([data-state="loading"], [data-page]) .qs-pdf-status {
+  display: grid; place-items: center; margin: 0; z-index: 1; border: 1px solid var(--qs-border); background: var(--qs-bg);
+}
+/* Keep the iframe paintable so Gecko does not throttle PDF.js requestAnimationFrame to 1 Hz. */
+.qs-pdf-frame { position: absolute; inset: 0; border: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+.qs-pdf-preview[data-page] .qs-pdf-frame { opacity: 1; pointer-events: auto; }
 .qs-preview .qs-evidence { display: block; margin: 10px 0; }
 .qs-preview .qs-evidence-label { display: block; margin-bottom: 3px; }
 .qs-muted, .qs-abstract { color: var(--qs-muted); font-size: 12px; line-height: 1.6; }
@@ -260,21 +269,27 @@ mark[data-qs-mark] { padding: 0; }
 /* Zotero adds its own heading to .main-section. Keep only this pane's custom title. */
 #qs-preferences-pane { min-width: 0; }
 #qs-preferences-pane > h1 { display: none; }
-.qs-prefs { container-type: inline-size; width: 100%; max-width: 780px; padding: 6px 2px 24px; overflow-wrap: anywhere; background: light-dark(#fff, #1c1c1e); }
+.qs-prefs {
+  container-type: inline-size; box-sizing: border-box; width: 100%; max-width: 780px; padding: 6px 2px 24px; overflow-wrap: anywhere; background: transparent;
+  --qs-card: light-dark(#fff, #38383a); --qs-track: light-dark(#e6e6ea, #242426);
+}
+.qs-prefs label, .qs-root label { max-width: none; }
 .qs-pref-header, .qs-pref-title, .qs-pref-tools, .qs-pref-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .qs-pref-header { gap: 14px; justify-content: space-between; margin-bottom: 16px; }
 .qs-pref-title { gap: 12px; flex-wrap: nowrap; flex: 1 1 270px; }
-.qs-pref-badge { flex: none; }
+/* Suppl has a 40px icon with an inset in its SVG. Ours fills its viewBox. */
+.qs-pref-badge { width: 40px; height: 40px; padding: 2px; flex: none; display: block; }
 .qs-pref-title h1 { color: inherit; font: 650 20px/1.32 system-ui, sans-serif; letter-spacing: -.018em; margin: 0; }
 .qs-prefs .qs-pref-desc, .qs-prefs .qs-pref-help, .qs-prefs .qs-sync-state { color: var(--qs-muted); font-size: 12px; line-height: 1.5; margin: 0; }
 .qs-prefs .qs-pref-option { display: flex; align-items: center; gap: 8px 16px; margin: 0; min-width: 0; font: inherit; color: inherit; white-space: normal; }
-.qs-prefs .qs-pref-header .qs-pref-option { gap: 9px; color: var(--qs-muted); font-size: 12px; }
+.qs-prefs .qs-pref-header .qs-pref-option { display: grid; grid-template-columns: auto auto; flex: none; gap: 2px 9px; color: var(--qs-muted); font-size: 12px; }
+.qs-prefs .qs-pref-header .qs-pref-option > span { flex: none; white-space: nowrap; }
 .qs-prefs menulist { min-width: 0; max-width: 100%; min-height: 30px; margin: 0; font: inherit; font-size: 13px; color: var(--qs-text); }
-.qs-pref-header menulist { width: 132px; }
-.qs-pref-nav { display: grid; grid-template-columns: repeat(6, auto); gap: 3px; padding: 3px; border-radius: 9px; background: var(--qs-wash); margin-bottom: 17px; }
+.qs-pref-header menulist { width: auto; min-width: 124px; }
+.qs-pref-nav { display: grid; grid-template-columns: repeat(6, auto); gap: 3px; padding: 3px; border-radius: 9px; background: var(--qs-track); margin-bottom: 17px; }
 .qs-prefs .qs-pref-nav button { color: var(--qs-muted); background: transparent; border-color: transparent; box-shadow: none; padding: 5px 7px; }
 .qs-prefs .qs-pref-nav button:enabled:hover { border-color: transparent; color: var(--qs-accent); }
-.qs-prefs .qs-pref-nav button[aria-selected="true"] { color: var(--qs-accent); background: var(--qs-bg); border-color: var(--qs-border); box-shadow: var(--qs-shadow); font-weight: 600; }
+.qs-prefs .qs-pref-nav button[aria-selected="true"] { color: var(--qs-accent); background: var(--qs-card); border-color: var(--qs-border); box-shadow: var(--qs-shadow); font-weight: 600; }
 .qs-prefs [role="tabpanel"] { padding: 0; margin: 0; }
 .qs-prefs [role="tabpanel"] > .qs-pref-desc { margin: 0 3px 12px; }
 .qs-pref-section { margin-bottom: 17px; }
@@ -282,6 +297,7 @@ mark[data-qs-mark] { padding: 0; }
 .qs-pref-section h2 .qs-icon { color: var(--qs-muted); }
 .qs-pref-section > .qs-pref-desc { margin: -2px 3px 8px; }
 .qs-pref-group { border: 1px solid var(--qs-border); background: var(--qs-group); border-radius: 10px; }
+.qs-pref-group .qs-pref-option { width: 100%; }
 .qs-pref-group .qs-pref-option, .qs-pref-tools, .qs-csl-rule, .qs-pref-checks { padding: 10px 14px; }
 .qs-pref-group > :is(.qs-pref-option, details):not(:first-child), .qs-pref-disclosure .qs-pref-option, .qs-csl-rule + .qs-csl-rule, .qs-csl-rules:not(:empty) + .qs-pref-tools { border-top: 1px solid var(--qs-border); }
 .qs-pref-option > span { min-width: 0; flex: 1; }
@@ -320,7 +336,7 @@ mark[data-qs-mark] { padding: 0; }
 .qs-pref-status { font-size: 12px; color: var(--qs-muted); min-height: 18px; margin: 8px 0 0; }
 @container (max-width: 540px) {
   .qs-pref-header { gap: 10px; }
-  .qs-pref-header .qs-pref-option { width: 100%; }
+  .qs-pref-header .qs-pref-option { width: 100%; justify-content: space-between; }
   .qs-pref-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .qs-csl-rule { grid-template-columns: minmax(0, 1fr) auto; }
   .qs-csl-rule > input { grid-column: 1 / -1; }
