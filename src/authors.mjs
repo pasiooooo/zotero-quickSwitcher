@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { pinyin } from "pinyin-pro";
 import { normalize } from "./core.mjs";
-import { filterMatches } from "./filter-match.mjs";
+import { compileNormalizedFilter } from "./filter-match.mjs";
 
 const han = /\p{Script=Han}/u;
 const compoundSurnames = /^(欧阳|歐陽|司马|司馬|上官|诸葛|諸葛|东方|東方|皇甫|尉迟|尉遲|公孙|公孫|慕容|长孙|長孫|司徒|司空|夏侯|宇文|南宫|南宮|轩辕|軒轅|令狐|端木|拓跋|鲜于|鮮于|闻人|聞人|钟离|鍾離|申屠|太史|赫连|赫連|澹台|第五)/u;
@@ -83,13 +83,19 @@ function partsOf(creator) {
   return { source, family: source, given: "" };
 }
 
-function forms(creator, initials) {
-  const { source, family, given } = partsOf(creator);
-  const familyRoman = romanParts(family, true), givenRoman = romanParts(given);
+function writtenForms({ source, family, given }) {
   const aliases = new Set([normalize(source), compact(source)]);
   for (const order of given ? [[family, given], [given, family]] : [[family]]) {
     aliases.add(normalize(order.join(" "))); aliases.add(compact(order.join("")));
   }
+  aliases.delete("");
+  return aliases;
+}
+
+function forms(creator) {
+  const parts = partsOf(creator), { source, family, given } = parts;
+  const familyRoman = romanParts(family, true), givenRoman = romanParts(given);
+  const aliases = writtenForms(parts);
   for (const order of given ? [[familyRoman, givenRoman], [givenRoman, familyRoman]] : [[familyRoman]]) {
     const syllableOrder = order.flat();
     aliases.add(order.map(part => part.join("")).join(" "));
@@ -98,8 +104,8 @@ function forms(creator, initials) {
     aliases.add(syllableOrder.map(part => part.replace(/^([ln])v/u, "$1u")).join(""));
     aliases.add(syllableOrder.map(part => part.replace(/^([ln])v/u, "$1yu")).join(""));
   }
-  if (initials && given) {
-    const initialsForms = new Set([givenRoman.map(part => part[0]).join(""), romanParts(given)[0]?.[0],
+  if (given) {
+    const initialsForms = new Set([givenRoman.map(part => part[0]).join(""), givenRoman[0]?.[0],
       normalize(given).split(/[\s-]+/u).map(part => part[0]).join("")]);
     for (const abbreviation of initialsForms) if (abbreviation) {
       const surname = familyRoman.join("");
@@ -117,58 +123,110 @@ export function authorAliases(creator) {
   const key = `${creator.fieldMode || 0}\0${creator.firstName || ""}\0${creator.lastName || ""}`;
   if (!nameCache.has(key)) {
     if (nameCache.size >= 20000) nameCache.delete(nameCache.keys().next().value);
-    nameCache.set(key, forms(creator, true).aliases);
+    nameCache.set(key, forms(creator).aliases);
   }
   return nameCache.get(key);
 }
 
-function phoneticWildcardMatches(value, pattern) {
-  value = compact(value); pattern = compact(pattern);
-  let offsets = new Set(Array.from({ length: value.length + 1 }, (_, i) => i));
-  for (const char of pattern) {
-    const next = new Set();
-    if (char === "*") {
-      if (!offsets.size) return false;
-      let first = value.length;
-      for (const offset of offsets) if (offset < first) first = offset;
-      for (let i = first; i <= value.length; i++) next.add(i);
-    } else for (const offset of offsets) {
-      if (char === "?") {
-        for (let size = 1; size <= 6 && offset + size <= value.length; size++) {
-          if (syllables.has(value.slice(offset, offset + size))) next.add(offset + size);
-        }
-      } else if (value[offset] === char) next.add(offset + 1);
-    }
-    offsets = next;
-    if (!offsets.size) return false;
+// Only index stored names phonetically. Translating the query as well
+// would turn both 段 and duan into "dr", matching Andrew and Drew.
+export function authorMatcher(value) {
+  value = normalize(value);
+  if (!value) return () => true;
+  if (!queryCache.has(value)) {
+    if (queryCache.size >= 256) queryCache.delete(queryCache.keys().next().value);
+    const exact = writtenForms(partsOf({ lastName: value, fieldMode: 1 }));
+    const tests = [...exact].map(compileNormalizedFilter);
+    queryCache.set(value, (creator, exactOnly = false) => {
+      const aliases = authorAliases(creator);
+      if (exactOnly) return aliases.some(alias => exact.has(alias));
+      // writtenForms and romanParts have already folded the index entries.
+      for (const test of tests) if (aliases.some(test)) return true;
+      return false;
+    });
   }
-  return !!offsets.size;
+  return queryCache.get(value);
 }
 
 export function authorMatches(creator, value, { exact = false } = {}) {
-  value = normalize(value);
-  if (!value) return true;
-  if (!queryCache.has(value)) {
-    if (queryCache.size >= 256) queryCache.delete(queryCache.keys().next().value);
-    queryCache.set(value, forms({ lastName: value, fieldMode: 1 }, false).aliases);
-  }
-  const candidates = authorAliases(creator);
-  const chineseQuestion = han.test(value) && value.includes("?");
-  return queryCache.get(value).some(query => candidates.some(alias => exact ? alias === query
-    : filterMatches(alias, query) || chineseQuestion && phoneticWildcardMatches(alias, query)));
+  return authorMatcher(value)(creator, exact);
 }
 
-export function groupAuthors(records) {
-  const groups = new Map();
-  for (const record of records) {
-    const data = forms(record, true);
-    if (!data.source) continue;
+export class AuthorGroups {
+  groups = new Map();
+  add(record, bySpelling = false) {
+    const groups = this.groups;
+    const data = forms(record);
+    if (!data.source) return;
+    if (bySpelling) data.key = "han:" + compact(data.title);
     if (!groups.has(data.key)) groups.set(data.key, { kind: "author", key: data.key, title: data.title, labels: new Set(), aliases: new Set(), records: [], count: 0 });
     const row = groups.get(data.key);
     row.records.push(record); row.labels.add(data.source); row.count += Number(record.count) || 0;
     if (han.test(data.title) && !han.test(row.title)) row.title = data.title;
     for (const alias of data.aliases) row.aliases.add(alias);
   }
-  return [...groups.values()].map(({ labels, aliases, ...row }) => ({ ...row, authors: [...labels].join(" · "), aliases: [...aliases] }))
-    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+  rows() {
+    return [...this.groups.values()].map(({ labels, aliases, ...row }) => ({ ...row, foldedTitle: normalize(row.title),
+      authors: [...labels].join(" · "), aliases: [...aliases] }))
+      .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+  }
+}
+
+export function groupAuthors(records) {
+  const groups = new AuthorGroups();
+  for (const record of records) groups.add(record);
+  return groups.rows();
+}
+
+// A group can prefer the Han title from another library. The picker and
+// native insertion must describe the same records in the active library.
+const localAuthors = new WeakMap();
+export function authorInLibrary(row, libraryID) {
+  if (libraryID == null) return row;
+  if (row.records.length === 1) return row.records[0].libraryID === libraryID ? row : null;
+  const previous = localAuthors.get(row);
+  if (previous?.libraryID === libraryID) return previous.author;
+  const records = row.records.filter(r => r.libraryID === libraryID);
+  if (!records.length) return null;
+  if (records.length === row.records.length) return row;
+  // Duplicate records in different libraries often have identical names.
+  // Restrict their counts without repeating transliteration.
+  const first = records[0];
+  const author = row.authors === [first.firstName, first.lastName].filter(Boolean).join(" ")
+    ? { ...row, records, count: records.reduce((n, r) => n + (Number(r.count) || 0), 0) }
+    : { ...groupAuthors(records)[0], key: row.key };
+  localAuthors.set(row, { libraryID, author });
+  return author;
+}
+
+// A pinyin group can contain 段明, 端明 and Duan Ming. Split matching
+// groups lazily so a Han selection also keeps its identity in saved filters.
+const spellings = new WeakMap();
+function writtenRows(row) {
+  if (!spellings.has(row)) {
+    if (row.records.length === 1) spellings.set(row, [{ ...row, key: "han:" + compact(row.title) }]);
+    else {
+      const groups = new AuthorGroups();
+      for (const record of row.records) if (han.test(record.lastName) || han.test(record.firstName)) groups.add(record, true);
+      spellings.set(row, groups.rows());
+    }
+  }
+  return spellings.get(row);
+}
+
+export function matchingAuthors(rows, value, { ref, quoted = false, rank = false } = {}) {
+  if (ref && (ref.kind !== "author" || typeof ref.key !== "string")) return [];
+  if (ref && !ref.key.startsWith("han:")) return rows.filter(row => row.key === ref.key);
+  const text = ref ? ref.key.slice(4) : value;
+  const match = authorMatcher(text), literal = han.test(text);
+  const exact = [], partial = [];
+  for (const row of rows) {
+    if (!match(row, quoted || !!ref)) continue;
+    if (!literal) (rank && match(row, true) ? exact : partial).push(row);
+    else for (const variant of writtenRows(row)) {
+      if (ref ? variant.key !== ref.key : !match(variant, quoted)) continue;
+      (rank && match(variant, true) ? exact : partial).push(variant);
+    }
+  }
+  return exact.length ? exact.concat(partial) : partial;
 }

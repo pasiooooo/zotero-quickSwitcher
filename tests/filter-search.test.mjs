@@ -233,6 +233,33 @@ test("phonetic author filters compile real spellings and highlight the stored au
   assert.deepEqual(f.service.buildSearch(literal).conditions.filter(c => c.condition === "creator"), [{ condition: "creator", operator: "is", value: "Name Percent_%" }]);
 });
 
+test("Han author picker, raw, quoted, negated and bound filters agree on the original spelling", async () => {
+  const f = fixture();
+  const records = ["Duan Ming", "端明", "段明", "段铭", "Andrew", "Madrid"].map(lastName => ({ lastName, fieldMode: 1, libraryID: 1, count: 2 }));
+  records.push({ firstName: "明", lastName: "段", fieldMode: 0, libraryID: 2, count: 3 });
+  const cached = f.service.authorCache = groupAuthors(records);
+  const snapshot = JSON.stringify(cached);
+  const rows = await f.service.authorRows("段");
+  assert.deepEqual(new Set(rows.map(r => r.title)), new Set(["段明", "段铭"]));
+  const selected = rows.find(row => row.title === "段明");
+  assert.equal(selected.count, 5);
+  assert.equal(new Set(rows.map(r => r.key)).size, 2);
+  const names = async filter => (await f.service.prepare(f.spec([filter]))).resolvedFilters[0].matches.map(r => r.name).sort();
+  for (const query of ["段", "段?", "*段*"]) {
+    assert.deepEqual(await names(f.author(query)), ["明 段", "段明", "段铭"]);
+  }
+  for (const negated of [false, true]) {
+    assert.deepEqual(await names({ ...f.author("段明", negated), quoted: true }), ["明 段", "段明"]);
+    const ref = { kind: "author", key: selected.key };
+    assert.deepEqual(await names({ ...f.author("段明 · 2", negated), ref }), ["明 段", "段明"]);
+  }
+  for (const query of ["drmk", "duanming"]) {
+    assert.deepEqual(await names(f.author(query)), ["Duan Ming", "明 段", "段明", "段铭", "端明"]);
+  }
+  assert.deepEqual((await f.service.authorRows("端")).map(row => row.title), ["端明"]);
+  assert.equal(JSON.stringify(cached), snapshot);
+});
+
 test("author reads are shared, prepared evidence does not re-resolve folders, and notifications refresh the right caches", async () => {
   const f = fixture();
   await Promise.all([f.service.authorRows(""), f.service.authorRows("Ada")]); assert.deepEqual(f.reads(), [1, 0]);

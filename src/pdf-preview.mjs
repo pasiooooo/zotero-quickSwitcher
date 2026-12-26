@@ -29,6 +29,10 @@ export async function initialPDFPage(row, attachmentID) {
       const state = reader._internalReader?._state;
       pageIndex = (state?.primary === false ? state.secondaryViewStats : state?.primaryViewStats)?.pageIndex;
     }
+    if (pageIndex == null && row.kind === "tab" && !row.win?.closed) {
+      const tab = row.win?.Zotero_Tabs?._tabs?.find(t => t.id === row.tabID && t.data?.itemID === attachmentID);
+      pageIndex = tab?.data?.primaryViewState?.pageIndex;
+    }
   } catch { /* Unloaded readers can still have a stored reading position. */ }
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) {
     try { pageIndex = (await Zotero.Items.getAsync(attachmentID)).getAttachmentLastPageIndex?.(); }

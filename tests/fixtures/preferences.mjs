@@ -5,9 +5,13 @@ class Element extends EventTarget {
   constructor(tag, namespaceURI = "http://www.w3.org/1999/xhtml") {
     super(); this.localName = tag; this.namespaceURI = namespaceURI; this.children = []; this.attributes = new Map(); this.dataset = {}; this.value = "";
     this.style = { setProperty() {} };
-    this.classList = { toggle: (name, enabled) => { const names = new Set((this.className || "").split(" ").filter(Boolean)); enabled ? names.add(name) : names.delete(name); this.className = [...names].join(" "); } };
+    this.classList = {
+      contains: name => (this.className || "").split(" ").includes(name),
+      toggle: (name, enabled) => { const names = new Set((this.className || "").split(" ").filter(Boolean)); enabled ? names.add(name) : names.delete(name); this.className = [...names].join(" "); }
+    };
   }
   get id() { return this.getAttribute("id") || ""; }
+  contains(node) { return node === this || descendants(this).includes(node); }
   get textContent() { return this.text || this.children.map(child => child.textContent || "").join(""); }
   set textContent(value) { this.text = String(value); this.children = []; }
   replaceChildren(...nodes) { this.children = nodes; }

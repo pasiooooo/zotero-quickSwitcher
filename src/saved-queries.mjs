@@ -33,6 +33,8 @@ export function validateSavedSpec(spec) {
     if (node.op) {
       if (!["AND", "OR", "NOT"].includes(node.op) || !Array.isArray(node.children) || !node.children.length || node.op === "NOT" && node.children.length !== 1) throw new Error(t("检索式结构无效"));
       for (const child of node.children) visit(child, depth + 1);
+    } else if (Object.hasOwn(node, "inline")) {
+      if (typeof node.inline !== "string" || !node.inline.trim() || node.inline.length > 2048) throw new Error(t("检索式结构无效"));
     } else if (Object.hasOwn(node, "filterIndex")) {
       if (!Number.isInteger(node.filterIndex) || !spec.filters[node.filterIndex]) throw new Error(t("检索式结构无效"));
     } else if (typeof node.text !== "string" || !node.text.trim() || node.text.length > 2048 || node.quoted !== undefined && typeof node.quoted !== "boolean") throw new Error(t("检索式结构无效"));

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { element as h, appendMarked, evidenceNode, icon, itemTypeIcon, installStyle } from "./dom.mjs";
+import { element as h, appendMarked, childButton, evidenceNode, icon, itemTypeIcon, installStyle } from "./dom.mjs";
 import { tokenize, matchRanges, plainText, normalize, switchMatches, switchTerms, ALL_FIELDS } from "./core.mjs";
-import { DEFAULT_PREFIXES, migrateLauncherPrefixes, pairLauncherInput, parseLauncherInput, parseSwitchInput, removeLauncherFilter, replaceLauncherFilter } from "./launcher-query.mjs";
+import { DEFAULT_PREFIXES, migrateLauncherPrefixes, pairLauncherInput, parseSwitchInput, removeLauncherFilter, replaceLauncherFilter } from "./launcher-query.mjs";
+import { insertSuggestion, nativeQuerySpec, parseSearchInput as parseLauncherInput, suggestions, usesMissingPDF } from "./inline-query.mjs";
 import { InputScopes, inputScopeBlocks } from "./input-scopes.mjs";
+import { chooseNativeField, nativePicker, finishField, pickerChoices } from "./field-picker.mjs";
 import { measureInputMarkers, markerDeltaAt, sourceSpanAt, inputWordRange } from "./input-layout.mjs";
 import { buildLocationTree, locationMatchRanges } from "./location-tree.mjs";
-import { authorMatches, groupAuthors } from "./authors.mjs";
+import { authorInLibrary, authorMatcher, authorMatches, groupAuthors } from "./authors.mjs";
 import { filterMatches } from "./filter-match.mjs";
 import { PDFPreview } from "./pdf-preview.mjs";
 import { buildOutlineTree, currentOutlineRow } from "./outline-tree.mjs";
@@ -14,11 +16,13 @@ import { buildWosExpression, expressionText, localExpressionText } from "./wos-q
 import { parseCommandInput } from "./commands.mjs";
 import { t, localize } from "./i18n.mjs";
 import { queryEvidenceSpec } from "./search.mjs";
+import { expandChildHits } from "./child-hits.mjs";
+import { WorkspacePage } from "./workspace-page.mjs";
 import { QUERY_HISTORY_LIMIT } from "./prefs.mjs";
 
 const sameRef = (row, ref) => row.kind === ref.kind && row.libraryID === ref.libraryID && (row.kind === "library" || row.key === ref.key);
-const selectionKey = row => row.reader || (row.kind === "outline" ? `outline:${row.attachmentID}:${row.outlineKey}` : row.tabID ? `tab:${row.tabID}` : row.itemID ? `item:${row.itemID}` : `${row.kind}:${row.libraryID}:${row.key}`);
-const sameResult = (a, b) => a && b && a.kind === b.kind && (a.kind === "outline" ? a.attachmentID === b.attachmentID && a.outlineKey === b.outlineKey : a.kind === "tab" ? a.tabID === b.tabID && a.win === b.win : a.kind === "reader" ? a.reader === b.reader : a.itemID ? a.itemID === b.itemID : a.key === b.key && a.libraryID === b.libraryID);
+const selectionKey = row => row.reader || row.handle || (row.kind === "outline" ? `outline:${row.attachmentID}:${row.outlineKey}` : row.tabID ? `tab:${row.tabID}` : row.itemID ? `item:${row.itemID}` : `${row.kind}:${row.libraryID}:${row.key}`);
+const sameResult = (a, b) => a && b && a.kind === b.kind && (a.kind === "outline" ? a.attachmentID === b.attachmentID && a.outlineKey === b.outlineKey : a.kind === "tab" ? a.handle ? a.handle === b.handle : a.tabID === b.tabID && a.win === b.win : a.kind === "reader" ? a.reader === b.reader : a.itemID ? a.itemID === b.itemID : a.key === b.key && a.libraryID === b.libraryID);
 const outlineState = branches => branches.map(({ children, win, ...row }) => [row, outlineState(children)]);
 const fieldPickers = ["years", "venues", "types", "tags"];
 const pickers = ["directories", "authors", ...fieldPickers];
@@ -37,7 +41,7 @@ function directoryTreeOrder(rows) {
   visit(buildLocationTree(rows)); return ordered;
 }
 const enterActions = { read: {}, switch: {}, jump: {}, open: {}, locate: { locate: true }, window: { shifted: true }, split: { shifted: true }, parent: { shifted: true }, web: { web: true }, pdf: { copy: "pdf" }, citation: { copy: "citation" }, bibliography: { copy: "bibliography" } };
-const enterNames = { read: "PDF", locate: "目录", window: "新窗口", web: "DOI/URL", switch: "切换", jump: "跳转", split: "分屏", open: "切换", parent: "上级目录", pdf: "复制 PDF", citation: "引文", bibliography: "参考文献" };
+const enterNames = { read: "PDF", locate: "目录", window: "新窗口", web: "DOI/URL", switch: "切换到标签页", jump: "跳转", split: "分屏", open: "进入目录", parent: "上级目录", pdf: "复制 PDF", citation: "引文", bibliography: "参考文献" };
 const filterTypes = { directory: { name: "目录", icon: "folder" }, author: { name: "作者", icon: "author" }, tag: { name: "标签", icon: "tag" }, year: { name: "年份", icon: "year" }, venue: { name: "出版来源", icon: "venue" }, type: { name: "条目类型", icon: "types" }, outline: { name: "大纲", icon: "outline" }, tabs: { name: "标签页", icon: "tabs" } };
 const matchesQueryTree = (node, text, filters = []) => node.op === "NOT" ? !matchesQueryTree(node.children[0], text, filters)
   : node.op === "AND" ? node.children.every(child => matchesQueryTree(child, text, filters))
@@ -50,6 +54,7 @@ export class Launcher {
     this.rows = []; this.rowNodes = []; this.selected = 0; this.revision = 0; this.isOpen = false; this.running = false; this.queued = false;
     this.mode = this.inputMode = "items"; this.ready = false; this.nativeConditions = null; this.filterBindings = new Map(); this.scopePathRevision = 0; this.openRevision = 0;
     this.inputScopes = new InputScopes();
+    this.groupTabs = true;
     this.picked = new Map(); this.selectionRevision = 0;
     this.build();
   }
@@ -80,7 +85,10 @@ export class Launcher {
       this.inputScopes.beforeEdit(event.inputType, this.input.selectionStart, this.input.selectionEnd);
       const data = event.data ?? event.dataTransfer?.getData("text/plain") ?? (event.inputType === "insertFromPaste" ? this.pastedText : "");
       this.pastedText = null;
-      const guarded = !this.composing && this.inputScopes.guard(event.inputType, this.input.selectionStart, this.input.selectionEnd, data);
+      const editing = event.inputType.startsWith("delete") || this.input.selectionStart !== this.input.selectionEnd;
+      const protectFields = !this.switchMode && !this.composing && editing && (this.input.value.includes(":(") ||
+        this.input.value[this.input.selectionStart - 1] === "(" && this.input.value[this.input.selectionEnd] === ")");
+      const guarded = !this.composing && this.inputScopes.guard(event.inputType, this.input.selectionStart, this.input.selectionEnd, data, protectFields && this.query());
       if (!guarded) return;
       event.preventDefault();
       if (guarded.value !== undefined) { this.input.value = guarded.value; this.inputScopes.sync(guarded.value, editPrefixes()); }
@@ -90,12 +98,18 @@ export class Launcher {
     const inputChanged = event => {
       focusQueryForKeys();
       this.historyBrowse = null;
+      this.editingField = event.inputType !== "insertFromPaste" && event.inputType !== "insertFromDrop";
       this.inputScopes.sync(this.input.value, editPrefixes());
       if (this.composing) { this.renderInputScopes(); return; }
-      const paired = !this.switchMode && pairLauncherInput(this.input.value, this.input.selectionEnd, event.inputType, this.prefixes(), event.data ?? "");
+      const explicit = !this.switchMode && this.inputMode === "items" && event.inputType === "insertText" && event.data === "("
+        && this.inputScopes.openExplicit(this.input.selectionEnd);
+      const paired = explicit || !this.switchMode && (event.data !== "(" || this.inputMode === "items")
+        && pairLauncherInput(this.input.value, this.input.selectionEnd, event.inputType, this.prefixes(), event.data ?? "");
       if (paired && paired.value.length <= 2048) {
         const marker = this.input.selectionEnd - 1;
-        this.input.value = paired.value; this.inputScopes.sync(paired.value, this.prefixes()); this.inputScopes.add(marker, this.prefixes());
+        this.input.value = paired.value; this.inputScopes.sync(paired.value, this.prefixes());
+        if (event.data !== "(") this.inputScopes.add(marker, this.prefixes());
+        else if (paired.explicitMarker != null) this.inputScopes.add(paired.explicitMarker, this.prefixes(), true);
         this.input.setSelectionRange(paired.caret, paired.caret);
       }
       if (this.switchMode === "commands" && event.inputType === "insertText" && event.data === "@" && this.input.value === "@") {
@@ -105,11 +119,14 @@ export class Launcher {
         this.stopAdvancedHeight();
         this.advancedSpec = null; this.nativeConditions = null; this.widget = null; this.advanced.hidden = true; this.advanced.replaceChildren();
       }
-      this.schedule();
+      this.scheduleInput();
     };
     this.input.addEventListener("input", inputChanged);
-    this.input.addEventListener("click", () => { if (!this.composing) this.schedule(0); });
-    this.input.addEventListener("scroll", () => this.renderInputScopes());
+    this.input.addEventListener("click", () => { if (!this.composing) { this.editingField = true; this.moveCaret(); } });
+    this.input.addEventListener("scroll", () => {
+      this.scopeText.style.transform = `translateX(${-this.input.scrollLeft || 0}px)`;
+      if (this.input.selectionStart !== this.input.selectionEnd) this.renderInputSelection();
+    });
     this.input.addEventListener("select", () => this.renderInputSelection());
     this.input.addEventListener("pointerdown", event => { focusQueryForKeys(); this.inputPointer(event); });
     this.input.addEventListener("pointermove", event => { if (this.inputDrag?.id === event.pointerId) this.inputPointer(event); });
@@ -117,7 +134,7 @@ export class Launcher {
       if (this.inputDrag?.id !== event.pointerId) return;
       this.inputDrag = null;
       if (this.input.hasPointerCapture(event.pointerId)) this.input.releasePointerCapture(event.pointerId);
-      if (!this.composing) this.schedule(0);
+      if (!this.composing) { this.editingField = true; this.moveCaret(); }
     };
     this.input.addEventListener("pointerup", endDrag); this.input.addEventListener("pointercancel", endDrag);
     this.input.addEventListener("dblclick", event => {
@@ -127,9 +144,9 @@ export class Launcher {
       const range = position === null ? null : inputWordRange(this.input.value, position);
       if (range) { this.input.setSelectionRange(range.start, range.end); this.renderInputSelection(); this.schedule(0); }
     });
-    this.input.addEventListener("keyup", event => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) && !this.composing) this.schedule(0); });
-    this.input.addEventListener("compositionstart", () => { this.finishClipboardDraft(); this.composing = true; this.ready = false; });
-    this.input.addEventListener("compositionend", () => { this.composing = false; this.schedule(); });
+    this.input.addEventListener("keyup", event => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) && !event.altKey && !this.composing) { this.editingField = true; this.moveCaret(); } });
+    this.input.addEventListener("compositionstart", () => { this.finishClipboardDraft(); this.composing = true; this.ready = false; this.clearSuggestions(); });
+    this.input.addEventListener("compositionend", () => { this.composing = false; this.editingField = true; this.scheduleInput(); });
     searchline.append(this.modeIcon, shell);
     this.filterSummary = h(doc, "div", { class: "qs-filter-summary", id: "qs-applied-filters", role: "group", hidden: true, l10n: { "aria-label": "已应用条件" } });
     const button = (name, label, onclick) => h(doc, "button", { type: "button", class: "qs-icon-button", l10n: { "aria-label": label, title: label }, onclick }, [icon(doc, name)]);
@@ -139,6 +156,13 @@ export class Launcher {
     this.copyButton.setAttribute("data-qs-copy-expression", "true");
     this.expressionAdvanced = button("advanced", "切换高级搜索", () => this.toggleAdvanced());
     this.expressionAdvanced.setAttribute("data-qs-expression-advanced", "true");
+    this.summaryButton = button("filterSearch", "查看检索式与编辑条件", () => {
+      this.summaryOpen = !this.summaryOpen;
+      this.renderFilterSummary();
+    });
+    this.summaryButton.setAttribute("aria-controls", this.filterSummary.id);
+    this.expressionTools = h(doc, "span", { class: "qs-expression-actions" }, [this.summaryButton, this.copyButton, this.expressionAdvanced]);
+    searchline.append(this.expressionTools);
     this.sourceButton = button("sources", "正文来源", () => {
       this.sources.hidden = !this.sources.hidden; this.sourceButton.setAttribute("aria-expanded", String(!this.sources.hidden));
     });
@@ -168,7 +192,10 @@ export class Launcher {
     const footnote = h(doc, "div", { class: "qs-footnote" });
     this.hint = h(doc, "span", { class: "qs-key-hint" });
     footnote.append(this.hint);
-    this.showAll = button("all", "在 Zotero 显示全部结果", () => this.applyAll());
+    this.showAll = button("all", "在 Zotero 显示全部结果", event => this.applyAll(this.targetMenu.hidden ? undefined
+      : event.shiftKey ? { type: "window" } : event.ctrlKey || event.metaKey ? { type: "tab" } : undefined));
+    this.targetMenu = h(doc, "button", { class: "qs-target-menu", type: "button", text: "▾", hidden: true,
+      l10n: { title: "选择结果窗口或标签页", "aria-label": "选择结果窗口或标签页" }, onclick: () => this.chooseResultsTarget() });
     this.save = button("save", "保存搜索", () => this.saveCurrentSearch());
     this.selectionCount = h(doc, "span", { class: "qs-selection-count", l10n: { title: "方向键进入结果后，空格切换选择，Ctrl/Cmd+A 全选。Ctrl/Cmd+点击切换选择，Shift+点击连选。" } });
     this.selectAllButton = button("selectAll", "全选结果", () => this.toggleAllResults());
@@ -186,17 +213,37 @@ export class Launcher {
       button("fulltext", "复制 PDF 文件", () => this.copySelection("pdf")),
       button("citation", "复制引文", () => this.copySelection("citation")),
       button("sources", "复制参考文献", () => this.copySelection("bibliography")), this.styleMenu]);
-    const actions = h(doc, "div", { class: "qs-actions" }, [this.sourceButton, this.previewButton, this.showAll, this.save,
+    const actions = h(doc, "div", { class: "qs-actions" }, [this.sourceButton, this.previewButton, this.showAll, this.targetMenu, this.save,
       button("settings", "设置", () => this.app.openPreferences(this.win))]);
     const footerTools = h(doc, "div", { class: "qs-footer-tools" }, [this.selectionBar, this.createCollectionButton, this.copyControls, actions]);
     footer.append(footnote, footerTools, this.feedback);
-    this.dialog.append(searchline, this.filterSummary, this.sources, this.advanced, this.status, this.body, footer);
+    this.completions = h(doc, "div", { class: "qs-completions", hidden: true, role: "group", l10n: { "aria-label": "检索条件补全" } });
+    const tabOption = (label, option, value) => h(doc, "button", { type: "button", l10n: { text: label },
+      "data-qs-tab-option": option, "aria-pressed": String(!!this[option] === value), onclick: () => {
+        this[option] = option === "localTabs" ? !this.localTabs : value;
+        this.input.focus(); this.schedule(0);
+      } });
+    this.moveTab = h(doc, "button", { type: "button", class: "qs-move-tab", l10n: { text: "移动到窗口…" }, onclick: () => this.chooseMoveTarget() });
+    const workspace = h(doc, "button", { type: "button", class: "qs-workspaces-button", l10n: { title: "管理工作空间…" },
+      onclick: () => this.showWorkspaces() }, [icon(doc, "display"), h(doc, "span", { l10n: { text: "工作空间" } })]);
+    const quickSave = h(doc, "button", { type: "button", class: "qs-save-space",
+      l10n: { title: "收藏当前工作空间（所有窗口）…", "aria-label": "收藏当前工作空间（所有窗口）…" },
+      onclick: () => this.showWorkspaces("quick") }, [icon(doc, "save"), h(doc, "span", { l10n: { text: "保存" } })]);
+    this.tabOptions = h(doc, "div", { class: "qs-tab-options", hidden: true }, [
+      tabOption("最近使用", "groupTabs", false), tabOption("按窗口分组", "groupTabs", true),
+      tabOption("仅当前窗口", "localTabs", true), this.moveTab, workspace, quickSave]);
+    this.targets = h(doc, "div", { class: "qs-targets", hidden: true, role: "group" });
+    this.dialog.append(searchline, this.completions, this.tabOptions, this.filterSummary, this.sources, this.advanced, this.status, this.body, this.targets, footer);
     this.root.append(this.dialog, this.tooltip); doc.documentElement.append(this.root);
     this.root.addEventListener("mouseover", event => this.showTooltip(event.target));
     this.root.addEventListener("mouseout", () => { this.tooltip.hidden = true; });
     this.root.addEventListener("focusin", event => this.showTooltip(event.target));
     this.root.addEventListener("focusout", () => { this.tooltip.hidden = true; });
-    this.root.addEventListener("pointerdown", () => { this.tooltip.hidden = true; });
+    this.root.addEventListener("pointerdown", event => {
+      this.tooltip.hidden = true;
+      const page = this.workspacePage;
+      if (page?.quick && !page.busy && !page.editor.contains(event.target)) page.close();
+    });
     this.root.addEventListener("pointerdown", event => { if (event.target === this.root) this.hide(); });
     this.root.addEventListener("dragend", () => this.endItemDrag());
     this.root.addEventListener("keydown", event => this.keydown(event));
@@ -204,15 +251,54 @@ export class Launcher {
       this.viewportObserver = new this.win.ResizeObserver(() => this.queueFill());
       this.viewportObserver.observe(this.list); this.viewportObserver.observe(this.preview);
     }
-    this.onResize = () => { this.resizeToContent(); this.renderInputScopes(); this.queueAdvancedHeight(); this.queueFill(); };
+    this.onResize = () => { this.renderInputScopes(); this.queueAdvancedHeight(); this.queueFill(); };
     this.win.addEventListener("resize", this.onResize);
     this.onFocusIn = event => {
-      if (!this.isOpen || this.itemDrag || this.allowOutsideFocus || this.root.contains(event.target) || event.target.closest?.("menupopup,panel") || !this.doc.hasFocus()) return;
-      if ([...this.root.querySelectorAll("menupopup,panel")].some(popup => ["showing", "open"].includes(popup.state))) return;
-      (this.advanced.hidden ? this.input : this.widget?.querySelector("input,textarea,menulist") || this.input).focus();
+      if (!this.isOpen || this.root.contains(event.target) || event.target.closest?.("menupopup,panel")) return;
+      this.restoreKeyboardFocus();
     };
+    this.onDeactivate = () => {
+      if (this.isOpen) this.returning = true;
+      this.win.clearTimeout(this.refocusTimer);
+    };
+    this.onActivate = () => {
+      if (!this.isOpen) return;
+      // Gecko can still have the tab strip or a reader as its active
+      // element during the window's activate event.
+      this.win.clearTimeout(this.refocusTimer);
+      this.refocusTimer = this.win.setTimeout(() => this.restoreKeyboardFocus(), 0);
+    };
+    this.dialog.addEventListener("pointermove", event => {
+      if (event.buttons || !(event.movementX || event.movementY) || !event.target.closest?.(".qs-result, .qs-outline-result, .qs-input-shell")) return;
+      this.restoreKeyboardFocus(true);
+    }, true);
+    this.win.addEventListener("activate", this.onActivate);
+    this.win.addEventListener("deactivate", this.onDeactivate);
+    this.win.addEventListener("focus", this.onActivate);
+    this.win.addEventListener("blur", this.onDeactivate);
     this.win.addEventListener("focusin", this.onFocusIn, true);
     installStyle(doc, this.app.prefs);
+  }
+  restoreKeyboardFocus(pointer = false) {
+    if (!this.isOpen || this.allowOutsideFocus || this.itemDrag || this.inputDrag || this.composing || this.targetButton) return;
+    const active = this.doc.activeElement;
+    const focused = this.doc.hasFocus();
+    if (focused) this.returning = false;
+    const workspace = this.workspacePage;
+    if (focused && active === this.input && !workspace?.open && !workspace?.quick) return;
+    if (!focused && !(pointer && this.returning)) return;
+    if (active?.closest?.("menupopup,panel") || [...this.root.querySelectorAll("menupopup,panel")].some(p => ["showing", "open"].includes(p.state))) return;
+    if (!focused) {
+      this.returning = false;
+      if (this.onRequestWindowFocus) this.onRequestWindowFocus();
+      else this.win.focus();
+    }
+    // Preserve intentional keyboard navigation and text editing inside a
+    // page, advanced condition, menu, annotation, or preview.
+    if (this.root.contains(active) && (!pointer || active.closest?.(".qs-advanced,.qs-child-hit,.qs-preview,.qs-workspace,.qs-space-editor,select,textarea,menulist"))) return;
+    const target = workspace?.open || workspace?.quick ? workspace.focusTarget() :
+      !this.advanced.hidden && this.widget?.querySelector("input,textarea,menulist") || this.input;
+    target?.focus({ preventScroll: true });
   }
   message(text, error = false) { localize(this.status, { text }); this.status.classList.toggle("error", error); if (error) this.notify(text, true); }
   notify(text, error = false) {
@@ -223,6 +309,10 @@ export class Launcher {
   }
   showTooltip(target) {
     const control = target.closest?.("button,menulist,input[type=checkbox]");
+    const label = control?.querySelector?.(".qs-space-list strong");
+    if (label && (control.getAttribute("aria-selected") === "true" || label.scrollWidth <= label.clientWidth)) {
+      this.tooltip.hidden = true; return;
+    }
     const text = control?.getAttribute("title") || control?.getAttribute("aria-label");
     if (["author", "year", "directory"].includes(control?.getAttribute("data-qs-filter")) || !text || control.disabled) { this.tooltip.hidden = true; return; }
     this.tooltip.textContent = text; this.tooltip.hidden = false;
@@ -252,8 +342,6 @@ export class Launcher {
       this.directoryChoice = null; this.context = this.app.context(this.win);
       this.outlineContext = null;
       this.outlineTree = [];
-      this.outlineSize = null;
-      this.pickerSize = null;
       this.pickerSignature = this.resultSignature = null;
       this.outlineProgress = null; this.outlineVisible = 0; this.outlineQuerySignature = null;
       this.nativeConditions = null; this.advancedSpec = null; this.input.readOnly = false; this.advanced.hidden = true; this.advanced.replaceChildren(); this.widget = null;
@@ -264,8 +352,6 @@ export class Launcher {
     if (sourceApp?.name !== this.sourceApp?.name || sourceApp?.path !== this.sourceApp?.path) this.manualStyleID = null;
     this.sourceApp = sourceApp;
     this.refreshStyles();
-    this.dialog.style.setProperty("--qs-width", `${this.frame().width * this.app.prefs.get("width") / 100}px`);
-    this.dialog.style.setProperty("--qs-height", `${this.frame().height * this.app.prefs.get("height") / 100}px`);
     for (const checkbox of this.sources.querySelectorAll("input")) checkbox.checked = !!this.app.prefs.get("sources")[checkbox.dataset.source];
     installStyle(this.doc, this.app.prefs);
     this.setMode(mode);
@@ -285,7 +371,25 @@ export class Launcher {
     this.directoryStart?.catch(error => this.app.logError(error));
     this.togglePreview(mode === "directories" || mode !== "commands" && !!this.app.prefs.get("preview")); this.input.focus(); this.schedule(0); return true;
   }
+  showWorkspaces(action) {
+    if (this.composing) return;
+    if (!action && (this.workspacePage?.open || this.workspacePage?.quick)) {
+      this.workspacePage.focusTarget()?.focus();
+      return;
+    }
+    if (!this.isOpen || this.switchMode !== "tabs") this.showSwitch("tabs");
+    this.workspacePage ||= new WorkspacePage(this);
+    this.workspacePage.show(action);
+  }
   hide({ restoreFocus = true, keepCommands = false, keepWindow = false } = {}) {
+    if (this.workspacePage?.open || this.workspacePage?.quick) this.workspacePage.close(false);
+    this.returning = false;
+    if (this.refocusTimer != null) this.win.clearTimeout(this.refocusTimer);
+    this.editingField = false;
+    this.summaryOpen = false;
+    this.queryCache = null;
+    this.cancelInputFrame();
+    this.closeTargets();
     if (this.collectionPicker) this.finishCollectionPicker(null, false);
     this.stopAdvancedHeight();
     if (!this.isOpen) return;
@@ -307,7 +411,7 @@ export class Launcher {
     this.win.clearTimeout(this.feedbackTimer); if (this.feedback) this.feedback.hidden = true; if (this.tooltip) this.tooltip.hidden = true;
     if (this.inputDrag && this.input.hasPointerCapture?.(this.inputDrag.id)) this.input.releasePointerCapture(this.inputDrag.id);
     this.inputDrag = null;
-    this.app.outline?.release(this); this.outlineContext = null; this.outlineSize = null; this.pickerSize = null;
+    this.app.outline?.release(this); this.outlineContext = null;
     this.app.releaseOutlineSearch?.();
     this.directoryChoice = null; this.win.clearTimeout(this.timer);
     if (this.switchMode === "commands" && !keepCommands) this.app.commands?.dispose(this.win);
@@ -369,14 +473,22 @@ export class Launcher {
     if (index < 0) this.historyBrowse = null;
     this.resultKeyFocus = false; this.clearSelection(); this.schedule(0); return true;
   }
-  frame() { return { width: this.win.innerWidth, height: this.win.innerHeight }; }
   finishClipboardDraft(keep = false) {
     if (!this.clipboardDraft) return;
     this.clipboardDraft = false; delete this.inputShell.dataset.clipboardDraft; this.input.removeAttribute("aria-description");
     if (!keep) { this.input.value = ""; this.inputScopes.reset(""); this.filterBindings.clear(); this.clearSelection(); }
     else this.input.setSelectionRange(this.input.value.length, this.input.value.length);
   }
-  destroy() { this.hide(); this.viewportObserver?.disconnect(); this.win.removeEventListener("resize", this.onResize); this.win.removeEventListener("focusin", this.onFocusIn, true); this.root.remove(); }
+  destroy() {
+    this.hide(); this.viewportObserver?.disconnect();
+    this.win.removeEventListener("resize", this.onResize);
+    this.win.removeEventListener("focusin", this.onFocusIn, true);
+    this.win.removeEventListener("activate", this.onActivate);
+    this.win.removeEventListener("deactivate", this.onDeactivate);
+    this.win.removeEventListener("focus", this.onActivate);
+    this.win.removeEventListener("blur", this.onDeactivate);
+    this.root.remove();
+  }
   readPrefixes() { return Object.fromEntries(Object.entries(DEFAULT_PREFIXES).map(([type, marker]) => [type, this.app.prefs.get(`${type}Prefix`) || marker])); }
   prefixes() { return this.queryPrefixes ||= this.readPrefixes(); }
   updatePrefixes() {
@@ -390,13 +502,17 @@ export class Launcher {
     if (this.isOpen) this.schedule(0);
   }
   query() {
+    const value = this.input.value, caret = this.input.selectionEnd ?? value.length;
+    const prefixes = this.prefixes(), cache = this.queryCache;
+    if (!this.switchMode && cache && cache.value === value && cache.caret === caret && cache.start === this.input.selectionStart &&
+        cache.mode === this.inputMode && cache.prefixes === prefixes && cache.editing === this.editingField) return cache.query;
     if (this.switchMode === "commands") {
       const query = { ...parseCommandInput(this.input.value, this.input.selectionEnd), mode: "commands", kind: "commands" };
       if (this.commandSource?.title === query.source) query.sourceID = this.commandSource.source;
-      this.renderInputScopes(this.input.value.startsWith("@(") && this.input.value[query.end] === ")" ? { scopes: [{ type: "author", marker: 0, open: 1, close: query.end }] } : {});
+      if (value.startsWith("@(") && value[query.end] === ")") query.scopes = [{ type: "author", marker: 0, open: 1, close: query.end }];
       return query;
     }
-    if (this.switchMode) { this.renderInputScopes({}); return parseSwitchInput(this.input.value, this.switchMode); }
+    if (this.switchMode) return parseSwitchInput(value, this.switchMode);
     this.inputScopes?.sync(this.input.value, this.prefixes());
     let query = parseLauncherInput(this.input.value, this.inputMode, this.input.selectionEnd ?? this.input.value.length, this.prefixes());
     if (!query.current) this.historyScope = null;
@@ -405,14 +521,29 @@ export class Launcher {
     }
     const used = new Set((query.filters || []).map(filter => `${filter.type}:${filter.value}`));
     for (const key of this.filterBindings.keys()) if (!used.has(key)) this.filterBindings.delete(key);
-    this.renderInputScopes(query); return query;
+    if (!this.advancedSpec && this.inputMode === "items" && (this.editingField || value[caret - 1] === ":") && this.input.selectionStart === caret) {
+      const field = nativePicker(value, caret, query);
+      if (field) query = { ...query, mode: field.mode, activeFilter: field };
+    }
+    this.queryCache = { value, mode: this.inputMode, caret, start: this.input.selectionStart, prefixes, editing: this.editingField, query };
+    return query;
   }
-  renderInputScopes(query = this.switchMode ? {} : parseLauncherInput(this.input.value, this.inputMode, this.input.selectionEnd ?? this.input.value.length, this.prefixes())) {
+  renderInputScopes(query = this.switchMode ? this.query() : parseLauncherInput(this.input.value, this.inputMode, this.input.selectionEnd ?? this.input.value.length, this.prefixes())) {
     if (!this.scopeText) return;
     const value = this.input.value, doc = this.doc;
     const scopes = this.switchMode && this.switchMode !== "commands" ? [] : inputScopeBlocks(value, this.inputScopes.records, query);
+    const active = query.activeFilter;
+    if (active?.native && !scopes.some(s => s.start === active.start)) {
+      scopes.push({ type: "native", start: active.start, end: active.end });
+      scopes.sort((a, b) => a.start - b.start || b.end - a.end);
+    }
     this.inputShell.dataset.scoped = String(scopes.length > 0);
     const markerSpans = [], appendMarker = (parent, start, end) => {
+      if (end > start + 1 && value[end - 1] === ":") {
+        parent.dataset.field = value.slice(start, end - 1).toLowerCase();
+        parent.append(h(doc, "span", { class: "qs-field-name", text: value.slice(start, end) }));
+        return;
+      }
       const node = h(doc, "span", { class: "qs-scope-marker", text: value.slice(start, end) });
       parent.append(node); markerSpans.push({ node, start, end });
     };
@@ -423,11 +554,22 @@ export class Launcher {
         parent.append(doc.createTextNode(value.slice(offset, scope.start)));
         const span = h(doc, "span", { class: "qs-query-scope", "data-qs-input-scope": scope.type,
           "data-active": String(this.input.selectionEnd > (scope.open ?? scope.start) && this.input.selectionEnd <= (scope.close ?? scope.end)) });
-        if (Number.isInteger(scope.open)) {
+        if (scope.type === "native" && !Number.isInteger(scope.open)) {
+          const part = value.slice(scope.start, scope.end);
+          const colon = part.indexOf(":");
+          if (colon > 0) {
+            const key = part.slice(0, colon + 1);
+            span.dataset.field = key.slice(0,-1).toLowerCase();
+            span.append(h(doc, "span", { class: "qs-field-name", text: key }), doc.createTextNode(part.slice(colon + 1)));
+          } else span.append(doc.createTextNode(part));
+        } else if (Number.isInteger(scope.open)) {
+          const visible = scope.explicit || scope.type === "logic";
+          const boundary = visible ? "qs-manual-boundary" : "qs-virtual-boundary";
+          if (visible) span.dataset.parenthesized = "true";
           if (scope.open > scope.start) appendMarker(span, scope.start, scope.open);
-          span.append(h(doc, "span", { class: scope.automatic ? "qs-virtual-boundary" : "qs-manual-boundary", text: "(" }));
+          span.append(h(doc, "span", { class: boundary, text: "(" }));
           append(span, scope.open + 1, scope.close);
-          span.append(h(doc, "span", { class: scope.automatic ? "qs-virtual-boundary" : "qs-manual-boundary", text: ")" }));
+          span.append(h(doc, "span", { class: boundary, text: ")" }));
         } else {
           if (Number.isInteger(scope.markerEnd)) appendMarker(span, scope.start, scope.markerEnd);
           append(span, scope.markerEnd ?? scope.start, scope.end, scope);
@@ -521,10 +663,15 @@ export class Launcher {
     const outlineScope = outlineContext && { type: outlineContext.type, ...(outlineContext.type === "pdf" ? { attachmentID: outlineContext.attachmentID, title: outlineContext.title } : {}) };
     if (outlineScope && !query.scopedOutline) scope = outlineScope.type === "all" ? { type: "all" } : { type: "library", libraryID: Zotero.Items.get(outlineScope.attachmentID)?.libraryID || context.libraryID };
     return this.app.makeSpec(this.win, { text: query.text, rawText: this.input.value, scope, ...(outlineScope ? query.scopedOutline ? { outlineSource: outlineScope } : { outlineScope } : {}), ...(filters.length ? { filters } : {}), ...(query.queryTree ? { queryTree: query.queryTree } : {}), ...(query.complete === false ? { queryError: query.error || "检索式尚未完成" } : {}), nativeConditions: query.kind === "outline" && !query.scopedOutline ? undefined : this.nativeConditions || undefined,
+      ...(!query.activeFilter && nativeQuerySpec(query, this.app.mainWindowFor?.(this.win) || this.win, scope)),
       ...(query.kind !== "outline" && this.inputMode === "items" && !query.current && this.input.value.startsWith(this.prefixes().fulltext) ? ALL_FIELDS : {}) });
   }
   enterActions() {
     const mode = this.switchMode || (this.mode === "items" ? "items" : ""), actions = mode !== "commands" && this.app.prefs.get("actions")?.[mode];
+    if (mode === "tabs" && ["library", "collection", "search", "note"].includes(this.rows?.[this.selected]?.tabKind)) {
+      const switches = Object.entries(actions || {}).filter(([, value]) => value === "switch");
+      return switches.length ? Object.fromEntries(switches) : { enter: "switch" };
+    }
     return actions || ({ items: { enter: "read", ctrl: "locate", shift: "window", alt: "web" }, tabs: { enter: "switch", shift: "window", alt: "web" }, outline: { enter: "jump", shift: "split" }, directories: { enter: "open", shift: "parent" } })[mode];
   }
   setMode(mode) {
@@ -536,13 +683,18 @@ export class Launcher {
   }
   updateMode() {
     const query = this.query();
+    this.renderInputScopes(query);
+    const previousMode = this.mode;
     if ((this.switchMode === "outline" || query.kind === "outline" || query.scopedOutline) && !this.outlineContext) this.outlineContext = this.app.outline.context(this.win);
-    else if (this.switchMode !== "outline" && query.kind !== "outline" && !query.scopedOutline && this.outlineContext) { this.app.outline.release(this); this.outlineContext = null; this.outlineTree = []; this.outlineSize = null; this.app.releaseOutlineSearch?.(); }
+    else if (this.switchMode !== "outline" && query.kind !== "outline" && !query.scopedOutline && this.outlineContext) { this.app.outline.release(this); this.outlineContext = null; this.outlineTree = []; this.app.releaseOutlineSearch?.(); }
     this.mode = query.mode;
     const pathRevision = ++this.scopePathRevision;
     const itemMode = query.mode === "items", recent = query.kind === "recent" && this.advanced.hidden && !this.advancedSpec;
     const modeIcon = this.collectionPicker ? "folderAdd" : this.switchMode ? ({ tabs: "tabs", outline: "outline", directories: "folder", commands: "commands" })[this.switchMode] : this.advancedSpec ? "advanced" : "search";
-    this.modeIcon.replaceChildren(icon(this.doc, modeIcon));
+    if (this.modeIconName !== modeIcon) {
+      this.modeIcon.replaceChildren(icon(this.doc, modeIcon));
+      this.modeIconName = modeIcon;
+    }
     this.modeIcon.title = t(this.collectionPicker ? "将所选文献加入目录" : this.switchMode ? ({ tabs: "标签页切换", outline: "大纲切换", directories: "目录切换", commands: "命令面板" })[this.switchMode] : this.advancedSpec ? "高级搜索" : "文献检索");
     if (this.collectionBackButton) this.collectionBackButton.hidden = !this.collectionPicker;
     this.scopeChip.hidden = !query.current || !!this.switchMode;
@@ -565,20 +717,42 @@ export class Launcher {
     this.sourceButton.hidden = !!this.switchMode || !itemMode || query.kind === "fulltext";
     this.previewButton.hidden = this.switchMode === "commands";
     if (this.copyControls) this.copyControls.hidden = !this.canCopy();
-    this.updateSelection();
+    this.updateSelection(this.rowNodes?.length && previousMode === this.mode ? this.rowNodes.length : 0);
     this.advancedButton.hidden = !!this.collectionPicker || query.kind === "tabs" || query.kind === "outline" || !!query.scopedOutline;
     this.showAll.hidden = this.save.hidden = !!this.switchMode || !itemMode || recent;
+    if (this.targetMenu) {
+      this.targetMenu.hidden = this.showAll.hidden || !this.app.mainWindowFor?.(this.win)?.Zotero_Tabs?.addLibraryTab;
+      if (!this.targetMenu.hidden) localize(this.showAll, { title: "显示全部结果。Ctrl/Cmd 点击新建文库标签页，Shift 点击新建窗口" });
+    }
     if (!itemMode) { this.advanced.hidden = true; this.stopAdvancedHeight(); }
     if (!itemMode || query.kind === "fulltext") this.sources.hidden = true;
     this.sourceButton.setAttribute("aria-expanded", String(!this.sources.hidden));
     this.advancedButton.setAttribute("aria-expanded", String(!this.advanced.hidden));
-    const prefixes = this.prefixes();
+    this.updateActionHint();
+    this.renderFilterSummary(query);
+    return query;
+  }
+  updateActionHint() {
+    if (this.suggestion?.filter) {
+      this.hint.textContent = this.inputScopes?.explicitAt(this.input.selectionEnd, this.query())
+        ? t("Enter 选定 · 空格继续输入 · 末尾按 → 跳出") : t("Enter 选定 · 空格结束条件");
+      return;
+    }
+    if (!this.switchMode && !this.advancedSpec && this.inputScopes?.explicitAt(this.input.selectionEnd, this.query())) {
+      this.hint.textContent = pickers.includes(this.mode)
+        ? t("Enter 选定 · 空格继续输入 · 末尾按 → 或 Tab 跳出") : t("空格继续输入 · 末尾按 → 或 Tab 跳出");
+      return;
+    }
+    if (!this.switchMode && pickers.includes(this.mode)) {
+      const field = this.query().activeFilter;
+      this.hint.textContent = field && !field.value && !field.quoted && (field.native || this.inputScopes?.records.some(r => r.marker === field.marker))
+        ? t("输入 ( 保留空格 · Enter 选定 · Tab 结束条件") : t("Enter 选定 · 空格或 Tab 结束条件");
+      return;
+    }
     const actions = this.enterActions(), keys = { enter: "Enter", ctrl: globalThis.Zotero?.isMac ? "Cmd+Enter" : "Ctrl+Enter", shift: "Shift+Enter", alt: "Alt+Enter" };
     this.hint.textContent = this.collectionPicker ? t("Enter 加入目录 · {shortcut} 新建目录 · Esc 返回检索", { shortcut: keys.ctrl }) : actions ? [...Object.keys(keys).filter(key => actions[key]).map(key => `${keys[key]} ${t(enterNames[actions[key]])}`), ...(this.switchMode ? [] : [t("Tab 跳出条件")])].join(" · ")
       : this.switchMode === "commands" ? t("@ 来源 · Enter 执行 · Tab 跳出来源") : t("Enter 选定 · Tab 跳出条件");
     if (this.canBrowseHistory()) this.hint.textContent += ` · ${t("↑/↓ 搜索历史")} · ${t("Alt+↑/↓ 选结果")}`;
-    this.renderFilterSummary(query);
-    return query;
   }
   filterTooltip(filter) {
     const ref = this.filterBindings.get(`${filter.type}:${filter.value}`);
@@ -587,11 +761,24 @@ export class Launcher {
     const paths = [...new Set((resolved?.matches || []).map(match => match.path).filter(Boolean))];
     return paths.length ? paths.slice(0, 4).join("\n") + (paths.length > 4 ? "\n" + t("另 {count} 个目录", { count: paths.length - 4 }) : "") : ref?.path || filter.value;
   }
-  renderFilterSummary(query = this.query()) {
+  renderFilterSummary(query = this.query(), forCopy = false) {
+    if (this.expressionTools) {
+      this.expressionTools.hidden = !!this.switchMode || !!this.collectionPicker;
+      this.summaryButton.setAttribute("aria-expanded", String(!!this.summaryOpen));
+      this.filterSummary.hidden = !this.summaryOpen || !!this.switchMode;
+      this.expressionAdvanced.disabled = query.complete === false || query.kind === "tabs" || query.kind === "outline" || query.scopedOutline || query.scopedTabs;
+      this.expressionAdvanced.setAttribute("aria-expanded", String(!this.advanced.hidden));
+      this.copyButton.disabled = !this.advancedSpec && (!this.input.value.trim() || query.complete === false);
+      if (!this.summaryOpen && !forCopy) {
+        if (this.filterSummary.firstChild) this.filterSummary.replaceChildren();
+        this.expression = null; return;
+      }
+    }
     if (this.switchMode) { this.filterSummary.hidden = true; this.filterSummary.replaceChildren(); this.expression = null; return; }
     if (this.advancedSpec) query = { mode: "items", kind: "global", text: "" };
     const doc = this.doc, spec = this.advancedSpec ? this.spec() : this.currentSpec?.rawText === this.input.value ? this.currentSpec : this.spec();
     this.expression = buildWosExpression(query, spec, { scopeLabel: this.scopeChip.title || t("当前目录"), fulltext: !!this.advancedSpec?.fulltext || query.kind !== "outline" && this.inputMode === "items" && !query.current && this.input.value.startsWith(this.prefixes().fulltext) });
+    if (forCopy && !this.summaryOpen) return;
     this.filterSummary.replaceChildren(); this.filterSummary.hidden = false;
     localize(this.filterSummary, { "aria-label": "检索式；点击复制 WoS 内容，本地条件使用不同背景" });
     const draw = (parent, node, withNegation = true) => {
@@ -631,54 +818,27 @@ export class Launcher {
     this.copyButton.title = t(this.expression.error || "复制完整 WoS 检索式；自动排除本地条件");
     this.expressionAdvanced.disabled = query.complete === false || query.kind === "tabs" || query.kind === "outline" || query.scopedOutline || query.scopedTabs;
     this.expressionAdvanced.setAttribute("aria-expanded", String(!this.advanced.hidden));
-    this.filterSummary.append(h(doc, "span", { class: "qs-expression-actions" }, [this.copyButton, this.expressionAdvanced]));
+    if (!this.expressionTools) this.filterSummary.append(h(doc, "span", { class: "qs-expression-actions" }, [this.copyButton, this.expressionAdvanced]));
   }
   async copyExpression() {
     if (this.switchMode) return false;
-    this.renderFilterSummary();
+    this.renderFilterSummary(this.query(), true);
     if (!this.expression?.copyText) { this.message(this.expression?.error || "没有可复制的 WoS 条件"); return false; }
     try {
       await Zotero.Utilities.Internal.copyTextToClipboard(this.expression.copyText);
       this.notify(this.expression.hasLocal ? "WoS 检索式已复制，已去除本地条件" : "WoS 检索式已复制"); return true;
     } catch (error) { this.message(error.message || "复制失败", true); return false; }
   }
-  resizeToContent() {
-    if (!this.dialog?.style || !this.isOpen || !this.doc.createElementNS) return;
-    if (this.root?.classList?.contains("qs-global")) return;
-    const maximum = this.frame().width * Number(this.app.prefs.get("width")) / 100;
-    this.dialog.style.setProperty("--qs-width", `${maximum}px`);
-    this.dialog.style.setProperty("--qs-height", `${this.frame().height * this.app.prefs.get("height") / 100}px`);
-    if (this.switchMode === "commands" || this.advanced?.hidden === false) {
-      this.dialog.style.setProperty("--qs-content-width", `${Math.min(maximum, Math.max(0, this.win.innerWidth - 32))}px`);
-      return;
-    }
-    const outline = this.switchMode === "outline" || this.query().kind === "outline", available = Math.max(0, this.win.innerWidth - 32);
-    if (!outline) this.outlineSize = null;
-    const picker = pickers.includes(this.mode);
-    if (!picker || this.pickerSize?.mode !== this.mode) this.pickerSize = null;
-    const fixed = outline ? this.outlineSize : picker ? this.pickerSize : null;
-    if (fixed) {
-      this.dialog.style.setProperty("--qs-content-width", `${Math.min(maximum, available, fixed.base + (this.preview.hidden ? 0 : fixed.preview))}px`);
-      return;
-    }
-    this.measureCanvas ||= this.doc.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
-    const context = this.measureCanvas.getContext?.("2d");
-    if (!context) return;
-    const fontSize = Number(this.app.prefs.get("fontSize")), family = this.win.getComputedStyle(this.root).fontFamily;
-    const measure = (text, size = fontSize + 1) => { context.font = `${size}px ${family}`; return context.measureText(plainText(text || "")).width; };
-    const metadataSize = Math.max(12, fontSize - 2), labelWidth = 26 * measure("0", metadataSize);
-    const branchWidth = branches => Math.max(0, ...[...branches.values()].map(branch => Math.min(labelWidth, measure(branch.label, metadataSize))
-      + (branch.kind === "library" ? 22 : 0) + (branch.children.size ? 20 + Math.max(220, branchWidth(branch.children)) : 0)));
-    const widths = this.rows.slice(0, 20).flatMap(row => [measure(row.title), measure(row.authors, 12) + measure(row.year, 12) + 12, measure(row.publicationTitle, 12) + 22, measure(row.publisher, 12) + 70,
-      branchWidth(buildLocationTree(row.locationResult?.locations || [])), row.path ? measure(row.path, metadataSize) : 0]);
-    const base = Math.max(this.advancedSpec ? 760 : 520, measure(this.input.value, 20) + 70, ...widths.map(width => width + 70));
-    const row = this.rows[this.selected], previewWidth = row ? Math.max(320, Math.min(480, measure(row.title, 16) + 40)) : outline || picker ? 320 : 0;
-    if (outline && this.ready) this.outlineSize = { base, preview: previewWidth };
-    if (picker && this.ready) this.pickerSize = { mode: this.mode, base, preview: previewWidth };
-    this.dialog.style.setProperty("--qs-content-width", `${Math.min(maximum, available, base + (this.preview.hidden ? 0 : previewWidth))}px`);
-  }
   useFilter(type, row, filter) {
     if (this.composing || this.switchMode) return;
+    if (filter?.native) {
+      const replacement = chooseNativeField(this.input.value, filter, row, this.currentSpec?.scope);
+      if (replacement) {
+        this.commitField(replacement);
+        return;
+      }
+      this.editingField = false;
+    }
     const ref = type === "tabs" ? { kind: "tab", key: String(row.attachmentID), attachmentID: row.attachmentID, libraryID: row.libraryID, title: row.title }
       : type === "outline" ? { kind: "outline", key: row.outlineKey, attachmentID: row.attachmentID, libraryID: row.libraryID, title: row.title }
       : type === "author" ? { kind: "author", key: row.key } : ["year", "venue", "type", "tag"].includes(type)
@@ -756,7 +916,7 @@ export class Launcher {
     if (this.composing) return;
     const current = this.query(), value = this.input.value, filters = parseLauncherInput(value, current.kind === "outline" ? "outline" : "items", -1, this.prefixes()).filters || [], index = filters.findIndex(entry => entry.start === filter.start);
     if (index < 0) return;
-    const structured = removeLauncherFilter(value, filter, this.prefixes());
+    const structured = removeLauncherFilter(value, filter, this.prefixes(), current);
     if (structured) {
       if (this.inputScopes && !filters.some((entry, other) => other !== index && entry.marker === filters[index].marker)) this.inputScopes.records = this.inputScopes.records.filter(record => record.marker !== filters[index].marker);
       this.input.value = structured.value; this.input.setSelectionRange(structured.caret, structured.caret);
@@ -792,9 +952,158 @@ export class Launcher {
     this.inputMode = query.kind === "outline" ? "outline" : "items"; this.input.value = query.current ? value.slice(1).trimStart() : value;
     this.input.focus(); this.schedule(0);
   }
-  schedule(delay = 90, refresh = false) {
+  closeTargets() {
+    if (!this.targets) return;
+    this.targetButton?.setAttribute("aria-expanded", "false");
+    this.targetButton = null; this.targets.hidden = true; this.targets.replaceChildren();
+  }
+  showTargets(button, label, choices) {
+    const open = this.targetButton === button;
+    this.closeTargets();
+    if (open || !choices.length) return;
+    this.targetButton = button;
+    button.setAttribute("aria-expanded", "true");
+    this.targets.setAttribute("aria-label", t(label));
+    this.targets.replaceChildren(...choices.map(choice => h(this.doc, "button", {
+      type: "button", text: choice.title, onclick: () => {
+        this.closeTargets(); this.input.focus(); choice.run();
+      }
+    })));
+    this.targets.hidden = false; this.targets.firstElementChild.focus();
+  }
+  chooseMoveTarget() {
+    const row = this.rows[this.selected];
+    if (!this.ready || row?.kind !== "tab" || row.pinned) return;
+    this.showTargets(this.moveTab, "移动到窗口…", [...this.app.windowContexts()].filter(([win]) => win !== row.win).map(([win, context]) => ({
+      title: [...new Set([context.label, win.Zotero_Tabs._tabs.find(tab => tab.id === win.Zotero_Tabs.selectedID)?.title].filter(Boolean))].join(" · "),
+      run: async () => {
+        const session = this.openRevision;
+        this.allowOutsideFocus = true;
+        try {
+          await this.app.moveTab(row, win);
+          if (this.isOpen && session === this.openRevision) this.hide({ restoreFocus: false });
+        } catch (error) { if (this.isOpen && session === this.openRevision) this.message(error.message, true); }
+        finally { this.allowOutsideFocus = false; }
+      }
+    })));
+  }
+  updateTabOptions() {
+    if (!this.tabOptions) return;
+    const show = this.switchMode === "tabs" && !!this.app.mainWindowFor(this.win)?.Zotero_Tabs?.addLibraryTab;
+    this.tabOptions.hidden = !show;
+    if (!show) return;
+    this.updateActionHint();
+    const row = this.rows[this.selected];
+    const [recent, grouped, local] = this.tabOptions.children;
+    const multiple = this.app.mainWindows().length > 1;
+    local.hidden = grouped.hidden = recent.hidden = this.moveTab.hidden = !multiple;
+    recent.setAttribute("aria-pressed", String(!this.groupTabs));
+    grouped.setAttribute("aria-pressed", String(!!this.groupTabs));
+    local.setAttribute("aria-pressed", String(!!this.localTabs));
+    this.moveTab.disabled = !this.ready || row?.kind !== "tab" || row.pinned || !!this.picked?.size || !row.win?.Zotero_Tabs?.moveToWindow
+      || !multiple;
+    this.moveTab.title = t(row?.pinned ? "取消固定后可移动标签页" : "移动到窗口…");
+    if (this.copyControls) this.copyControls.hidden = !this.canCopy();
+  }
+  clearSuggestions() {
+    this.suggestion = null;
+    this.pendingTab = null;
+    if (this.completions) { this.completions.hidden = true; this.completions.replaceChildren(); }
+  }
+  async suggest(query, spec, revision) {
+    if (!this.completions || this.switchMode || query.activeFilter || this.advancedSpec || this.composing || this.clipboardDraft
+      || this.inputScopes?.explicitAt(this.input.selectionEnd, query)
+      || query.mode !== "items" || this.input.selectionStart !== this.input.selectionEnd ||
+      !this.input.value.trim() || /\s/u.test(this.input.value[this.input.selectionEnd - 1] || "")) return;
+    const choice = await suggestions(this.input.value, this.input.selectionEnd, this.app.search, spec.scope);
+    if (!choice || this.revision !== revision || this.composing || !this.isOpen
+      || this.input.value !== choice.text || this.input.selectionEnd !== choice.caret) return;
+    this.showSuggestions(choice);
+  }
+  canCompletePicker(query) {
+    const f = query.activeFilter, { value, selectionStart, selectionEnd } = this.input;
+    if (!f?.value.trim() || !this.completions || this.switchMode || this.advancedSpec || this.composing || this.clipboardDraft ||
+        f.quoted || /[?*]/u.test(f.value) || selectionStart !== selectionEnd || /\s/u.test(value[selectionEnd - 1])) return false;
+    const group = f.native && query.nativeGroups?.find(g => g.open === f.bodyStart);
+    return selectionEnd === (group ? group.close : f.bodyEnd ?? f.end);
+  }
+  showSuggestions(choice) {
+    this.suggestion = choice;
+    choice.index = 0;
+    this.completions.dataset.qsPicker = String(!!choice.filter);
+    this.completions.replaceChildren(h(this.doc, "span", { class: "qs-muted", l10n: { text: "Tab 补全 · Alt+←/→ 选择" } }),
+      ...choice.choices.map((c, i) => h(this.doc, "button", { type: "button", text: c.label, title: c.description || c.label,
+        tabindex: -1, "aria-pressed": String(!i), onmousedown: e => e.preventDefault(), onclick: () => this.completeSuggestion(i) })));
+    this.completions.hidden = false;
+    if (choice.filter) this.updateActionHint();
+  }
+  highlightSuggestion(index) {
+    this.suggestion.index = index;
+    const buttons = [...this.completions.querySelectorAll("button")];
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(index === i)));
+    buttons[index]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  completeSuggestion(index) {
+    const choice = this.suggestion;
+    if (!choice?.choices[index] || this.composing || this.input.value !== choice.text ||
+        this.input.selectionStart !== choice.caret || this.input.selectionEnd !== choice.caret) return;
+    if (choice.filter) {
+      try { this.useFilter(choice.filter.type, choice.choices[index].row, choice.filter); }
+      catch (error) { this.message(error.message, true); }
+      return;
+    }
+    const { text, caret } = insertSuggestion(choice, choice.choices[index].text);
+    if (text.length > 2048) return;
+    this.input.value = text; this.inputScopes.sync(text, this.prefixes());
+    this.editingField = true;
+    this.input.focus(); this.input.setSelectionRange(caret, caret); this.historyBrowse = null; this.schedule(0);
+  }
+  commitField({ value, caret }) {
+    if (value.length > 2048) { this.message("检索式过长，请先移除部分条件", true); return; }
+    this.editingField = false;
+    this.historyBrowse = null;
+    this.input.value = value;
+    this.inputScopes.sync(value, this.prefixes());
+    this.input.focus?.();
+    this.input.setSelectionRange(caret, caret);
+    this.schedule(0);
+  }
+  moveCaret() {
+    const previous = this.queryCache, query = this.query();
+    if (this.ready && previous?.value === this.input.value && previous.query.mode === "items" && query.mode === "items" &&
+        !this.suggestion && !this.advancedSpec && !this.switchMode) {
+      this.renderInputScopes(query);
+      this.updateActionHint();
+      this.suggest(query, this.currentSpec, this.revision).catch(error => this.app.logError(error));
+      return;
+    }
+    this.schedule(0);
+  }
+  cancelInputFrame() {
+    if (this.inputFrame != null) this.win.cancelAnimationFrame?.(this.inputFrame);
+    this.inputFrame = null;
+  }
+  // Invalidate old work synchronously. Render and search just the most
+  // recent edit in each frame, rather than reflowing the result list per key.
+  scheduleInput() {
+    if (!this.isOpen || this.composing) return;
+    if (!this.win.requestAnimationFrame || this.itemDrag) { this.schedule(); return; }
+    if (this.inputFrame != null) return;
+    this.revision++;
+    this.ready = false;
+    this.win.clearTimeout(this.timer);
+    this.clearSuggestions();
+    this.inputFrame = this.win.requestAnimationFrame(() => {
+      this.inputFrame = null;
+      if (this.isOpen && !this.composing) this.schedule(0);
+    });
+  }
+  schedule(delay = 32, refresh = false) {
     if (!this.isOpen || this.composing) return;
     if (this.itemDrag) { this.itemDrag.refresh = true; return; }
+    this.cancelInputFrame();
+    this.clearSuggestions();
+    this.closeTargets();
     if (this.historyBrowse && this.input.value !== this.historyBrowse.text) this.historyBrowse = null;
     const query = this.updateMode();
     this.app.outline?.cancel(this);
@@ -812,6 +1121,7 @@ export class Launcher {
     this.running = true; const revision = this.revision;
     try {
       const query = this.query(); let spec = this.spec();
+      this.suggest(query, spec, revision).catch(error => this.app.logError(error));
       if (query.complete === false && !query.activeFilter) {
         this.currentSpec = spec; this.rows = []; this.rowNodes = []; this.list.replaceChildren(); this.list.classList.remove("pending"); this.ready = false;
         this.clearPreview(); this.message(query.error || "检索式尚未完成"); return;
@@ -822,6 +1132,7 @@ export class Launcher {
       if (query.mode === "items") spec = await this.app.search.prepare(spec);
       if (!this.isOpen || this.revision !== revision) return;
       this.currentSpec = spec;
+      this.autoExpandHits = query.mode === "items" && expandChildHits(query, this.input.value, this.advancedSpec && this.nativeConditions);
       let result, preferred;
       if (this.switchMode === "commands") {
         await this.commandIndex;
@@ -876,7 +1187,13 @@ export class Launcher {
         result = { results: progress.rows.slice(0, this.outlineVisible).map(row => ({ ...row, win: this.win })), allRows: progress.allRows, total: progress.total, warnings: [], progress };
         }
       } else if (query.mode === "tabs") {
-        let rows = await this.app.tabRows(this.win, this.switchMode ? query.text : query.activeFilter?.value || "", { literal: !!this.switchMode });
+        const switcher = this.switchMode === "tabs";
+        const rows = await this.app.tabRows(this.win, switcher ? query.text : query.activeFilter?.value || "", {
+          literal: switcher, includeLibrary: switcher && !!this.app.mainWindowFor?.(this.win)?.Zotero_Tabs?.addLibraryTab,
+          grouped: switcher && this.groupTabs, local: switcher && this.localTabs });
+        if (switcher && this.groupTabs && !query.text) {
+          preferred = rows.find(row => !row.current && !row.home) || rows.find(row => !row.current);
+        }
         result = { all: rows, total: rows.length, warnings: [] };
       } else if (query.mode === "directories") {
         const fragment = query.filters?.find(filter => filter.start === query.activeFilter?.start), bound = fragment && this.filterBindings.get(`directory:${fragment.value}`);
@@ -888,32 +1205,60 @@ export class Launcher {
         const ordered = preferred ? [preferred, ...matches.filter(row => row !== preferred)] : matches;
         result = { all: ordered, total: matches.length, warnings: [] };
       } else if (query.mode === "authors") {
-        const fragment = query.filters.find(filter => filter.start === query.activeFilter.start), bound = this.filterBindings.get(`author:${fragment.value}`);
-        const rows = await this.app.search.authorRows(bound ? "" : query.activeFilter.value), original = bound && rows.find(row => sameRef(row, bound));
-        const name = original?.title || query.activeFilter.value.replace(/ · \d+$/u, "");
-        const matches = rows.filter(row => (!bound || authorMatches(row, name)) && (spec.scope.type === "all" || row.records.some(record => record.libraryID === spec.scope.libraryID)));
+        const fragment = query.filters?.find(filter => filter.start === query.activeFilter.start), bound = fragment && this.filterBindings.get(`author:${fragment.value}`);
+        const lookup = bound ? (bound.key.startsWith("han:") ? fragment.value.replace(/ · \d+$/u, "") : "") : query.activeFilter.value;
+        const rows = await this.app.search.authorRows(lookup), original = bound && rows.find(row => sameRef(row, bound));
+        const match = authorMatcher(original?.title || query.activeFilter.value.replace(/ · \d+$/u, ""));
+        const matches = [];
+        for (const row of rows) {
+          const local = spec.scope.type === "all" ? row : authorInLibrary(row, spec.scope.libraryID);
+          if (local && (!bound && local === row || match(local))) matches.push(local);
+        }
         preferred = bound && matches.find(row => sameRef(row, bound));
         const ordered = preferred ? [preferred, ...matches.filter(row => row !== preferred)] : matches;
         result = { all: ordered, total: matches.length, warnings: [] };
       } else if (fieldPickers.includes(query.mode)) {
-        const filter = query.activeFilter, bound = this.filterBindings.get(`${filter.type}:${filter.value}`);
+        const filter = query.activeFilter, bound = !filter.native && this.filterBindings.get(`${filter.type}:${filter.value}`);
         const rows = (await this.app.search.fieldRows(filter.type, bound ? "" : filter.value)).map(row => {
+          if (filter.native && filter.type === "venue" && filter.field && filter.field !== row.field) return null;
           const records = row.records.filter(record => spec.scope.type === "all" || record.libraryID === spec.scope.libraryID);
           return { ...row, records, count: records.reduce((count, record) => count + Number(record.count), 0) };
-        }).filter(row => row.records.length);
+        }).filter(row => row?.records.length);
         const original = bound && rows.find(row => row.kind === bound.kind && row.key === bound.key), pattern = original?.title || filter.value.replace(/ · \d+$/u, "");
         const matches = bound ? rows.filter(row => row === original || filterMatches(row.title, pattern) || filter.type === "type" && filterMatches(row.key, pattern)) : rows;
         preferred = original;
         const ordered = original ? [original, ...matches.filter(row => row !== original)] : matches;
         result = { all: ordered, total: matches.length, warnings: [] };
-      } else if (query.kind === "fulltext" && !query.text.trim()) result = { results: [], total: 0, warnings: [] };
+      } else if (query.kind === "fulltext" && !query.text.trim() && !query.nativeText && !query.queryTree && !query.filters?.length) result = { results: [], total: 0, warnings: [] };
       else if (query.kind === "recent" && !this.nativeConditions && this.advanced.hidden) result = await this.app.recentRows(this.win, this.pickerVisible);
-      else result = await this.app.search.search(spec, { limit: this.pickerVisible, recent: this.app.prefs.get("recentItems") });
+      else result = await this.app.search.search(spec, { limit: this.pickerVisible, recent: this.app.prefs.get("recentItems"),
+        current: () => this.isOpen && this.revision === revision });
       if (!this.isOpen || this.revision !== revision) return;
+      if (this.canCompletePicker(query)) {
+        const choices = pickerChoices(query.activeFilter, result.all || result.progress?.rows || result.results);
+        if (choices.length) {
+          this.showSuggestions({ text: this.input.value, caret: this.input.selectionEnd, filter: query.activeFilter, choices });
+          if (!preferred && (query.mode === "authors" || fieldPickers.includes(query.mode))) {
+            const top = choices.map(choice => choice.row);
+            if (top.some((row, index) => row !== result.all[index])) result.all = top.concat(result.all.filter(row => !top.includes(row)));
+          }
+        }
+        if (this.pendingTab?.revision === revision) {
+          const { leave } = this.pendingTab;
+          this.pendingTab = null;
+          if (choices.length) this.completeSuggestion(0);
+          else this.commitField(leave);
+          return;
+        }
+      }
       if (result.all) {
         if (query.mode === "directories") result.all = directoryTreeOrder(result.all);
         if (preferred) this.pickerVisible = Math.max(this.pickerVisible, result.all.indexOf(preferred) + 1);
         result.results = result.all.slice(0, this.pickerVisible);
+      }
+      if (this.switchMode === "tabs" && this.picked?.size) {
+        const live = new Map(result.all.map(row => [selectionKey(row), row]));
+        for (const key of this.picked.keys()) if (!live.has(key)) this.picked.delete(key); else this.picked.set(key, live.get(key));
       }
       const previous = signature === this.resultSignature ? this.rows[this.selected] : null, displayedRows = this.rows, displayedSelection = this.selected, scroll = this.list.scrollTop;
       const anchorRow = signature === this.resultSignature && this.rows[this.selectionAnchor];
@@ -954,18 +1299,69 @@ export class Launcher {
       this.status.title = result.warnings?.map(warning => t(warning)).join("; ") || "";
       if (query.mode === "outline") this.status.title = this.outlineContext.type === "pdf" ? this.outlineContext.title : t("仅检索本机 PDF，不下载附件");
       this.save.disabled = spec.scope.type === "all";
-      this.save.title = t(this.save.disabled ? "切换到单一文库后保存" : query.scopedOutline || query.scopedTabs ? "保存动态条件（需插件）" : "保存当前搜索");
+      this.save.title = t(this.save.disabled ? "切换到单一文库后保存" : query.scopedOutline || query.scopedTabs || usesMissingPDF(spec.queryTree) ? "保存动态条件（需插件）" : "保存当前搜索");
       this.queueFill();
       this.queueQueryHistory(revision);
     } catch (error) {
       if (revision === this.revision && this.isOpen) { this.rows = []; this.ready = false; this.list.replaceChildren(); this.rowNodes = []; this.list.classList.remove("pending"); this.clearPreview(); this.message(error.message || "检索失败", true); }
     } finally {
       this.running = false;
-      if (this.queued || revision !== this.revision) { this.queued = false; if (this.isOpen) this.run(); }
+      if (this.queued) { this.queued = false; if (this.isOpen && this.inputFrame == null) this.run(); }
     }
   }
+  evidenceForRow(row, spec) {
+    return row.evidencePromise ||= Zotero.Items.getAsync(row.itemID).then(item => this.app.search.evidenceForItem(item, spec));
+  }
+  async openChild(target) {
+    if (!this.ready || this.actionRunning) return;
+    const current = this.actionCurrent(), session = this.openRevision;
+    this.actionRunning = true; this.allowOutsideFocus = true;
+    try {
+      if (await this.app.openChild(target, this.win, current) && this.isOpen && this.openRevision === session) {
+        this.hide({ restoreFocus: false });
+      }
+    } catch (error) { if (current()) this.message(error.message, true); }
+    finally { this.actionRunning = false; this.allowOutsideFocus = false; }
+  }
+  childButton(hit) {
+    return childButton(this.doc, hit, target => this.openChild(target));
+  }
+  childList(container, entries, index) {
+    const hits = entries.filter(e => e.target);
+    if (!hits.length) return;
+    const notes = hits.filter(e => e.target.level === "note").length;
+    const title = [notes && t(notes === 1 ? "1 条笔记" : "{count} 条笔记", { count: notes }),
+      hits.length > notes && t(hits.length - notes === 1 ? "1 条批注" : "{count} 条批注", { count: hits.length - notes })].filter(Boolean).join(" · ");
+    const list = h(this.doc, "div", { id: "qs-hits-" + index, class: "qs-child-hits", hidden: true });
+    let visible = 0;
+    const append = () => {
+      const batch = hits.slice(visible, visible + 16);
+      if (batch.length) list.append(...batch.map(hit => this.childButton(hit)));
+      visible += batch.length;
+    };
+    // A heavily annotated PDF should not block the next paper from rendering.
+    if (hits.length > 16) {
+      list.addEventListener("scroll", () => {
+        if (visible < hits.length && list.scrollHeight - list.scrollTop < list.clientHeight + 180) append();
+      });
+      list.addEventListener("focusin", event => { if (event.target === list.lastElementChild) append(); });
+    }
+    const setOpen = open => {
+      list.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      localize(toggle, { title: open ? "收起匹配项" : "展开匹配项（Alt+Shift+→）" });
+      if (open && !visible) append();
+    };
+    const toggle = h(this.doc, "button", { type: "button", class: "qs-toggle-hits", text: title,
+      "aria-expanded": "false", "aria-controls": list.id,
+      onclick: event => {
+        event.stopPropagation(); this.select(index, false);
+        setOpen(list.hidden);
+      } });
+    setOpen(!!this.autoExpandHits);
+    container.append(toggle, list);
+  }
   renderRows(revision, preferred, from = 0) {
-    this.resizeToContent();
     const doc = this.doc, spec = this.currentSpec;
     if (!from) { this.list.replaceChildren(); this.rowNodes = []; this.directoryNodes = null; this.input.removeAttribute("aria-activedescendant"); }
     if (!this.rows.length) {
@@ -1061,6 +1457,24 @@ export class Launcher {
       const row = this.rows[index];
       const node = h(doc, "div", { class: "qs-result", role: "row", "aria-selected": String(index === this.selected), "data-index": index });
       const main = h(doc, "div", { class: "qs-result-main", role: "gridcell", id: `qs-option-${index}`, tabindex: -1, onclick: event => this.clickResult(event, index) });
+      if (this.switchMode === "tabs") {
+        if (row.description) main.title = row.description;
+        const home = row.home && (this.groupTabs || !row.windowLabel);
+        if (home || this.groupTabs && row.windowLabel && this.rows[index - 1]?.win !== row.win) {
+          const heading = home ? main : h(doc, "div", { role: "presentation" });
+          heading.classList.add("qs-window-heading");
+          heading.append(icon(doc, home ? "folder" : "display"),
+            h(doc, "span", { class: "qs-window-name", text: row.windowLabel || row.title }));
+          if (home) {
+            node.classList.add("qs-home");
+            if (row.searchText) main.append(h(doc, "span", { class: "qs-tab-detail", text: row.searchText }));
+            node.append(main); this.rowNodes[index] = node;
+            node.addEventListener("pointermove", event => this.hoverResult(event, index)); this.list.append(node);
+            continue;
+          }
+          this.list.append(heading);
+        }
+      }
       if (!this.switchMode && this.mode === "items" && row.itemID) {
         main.setAttribute("draggable", "true"); main.addEventListener("dragstart", event => this.startItemDrag(event, row));
       }
@@ -1070,15 +1484,26 @@ export class Launcher {
       appendMarked(titleText, plainText(row.title), this.mode === "items" ? titleRanges : terms.flatMap(t => matchRanges(plainText(row.title), t)));
       const nativeIcon = itemTypeIcon(doc, row.itemIconType || row.itemType, this.root?.dataset.theme);
       if (nativeIcon) title.append(nativeIcon);
+      else if (this.switchMode === "tabs" && !row.itemID) title.append(icon(doc, row.tabKind === "search" ? "folderSearch" : "folder"));
       title.append(titleText);
       const tail = h(doc, "span", { class: "qs-result-tail" });
+      if (this.switchMode === "tabs") {
+        if (row.pageIndex != null) tail.append(h(doc, "span", { class: "qs-tab-page", text: t("第 {page} 页", { page: row.pageIndex + 1 }) }));
+        if (row.pinned) tail.append(icon(doc, "pin"));
+        if (row.current) tail.append(h(doc, "span", { class: "qs-current-dot", role: "img", l10n: { "aria-label": "当前标签页" } }));
+      }
       if (row.year) tail.append(this.yearNode(row, row.evidence?.filter(e => e.field === "date").flatMap(e => e.ranges) || []));
       title.append(tail);
       const meta = h(doc, "div", { class: "qs-result-meta" });
       const author = h(doc, "span", { class: "qs-result-authors" });
       this.renderAuthors(author, row, this.mode === "tabs" ? terms.flatMap(t => matchRanges(row.authors || "", t)) : row.evidence?.filter(e => e.field === "creator").flatMap(e => e.ranges) || []);
       if (row.authors) meta.append(icon(doc, "author")); meta.append(author);
-      main.append(title, meta);
+      main.append(title);
+      if (row.authors || this.mode !== "tabs") main.append(meta);
+      if (this.switchMode === "tabs") {
+        const details = [!this.groupTabs && row.windowLabel, row.detail].filter(Boolean).join(" · ");
+        if (details) main.append(h(doc, "div", { class: "qs-tab-detail", text: details }));
+      }
       const sources = this.sourceNodes(row); if (sources) main.append(sources);
       const locations = h(doc, "div", { class: "qs-row-locations", role: "gridcell", l10n: { "aria-label": "所属文件夹" } });
       const evidence = h(doc, "div", { class: "qs-row-evidence", role: "gridcell" });
@@ -1086,20 +1511,22 @@ export class Launcher {
       if (reason) evidence.append(evidenceNode(doc, reason));
       node.append(main, locations, evidence); this.rowNodes[index] = node;
       node.addEventListener("pointermove", event => this.hoverResult(event, index)); this.list.append(node);
-      if (row.itemID && this.mode === "items" && (spec.text.trim() || spec.nativeConditions?.length || spec.filters?.length)) {
-        Zotero.Items.getAsync(row.itemID).then(item => this.app.search.evidenceForItem(item, spec)).then(entries => {
+      if (row.itemID && this.mode === "items" && (spec.text.trim() || spec.queryTree || spec.nativeConditions?.length || spec.filters?.length)) {
+        this.evidenceForRow(row, spec).then(entries => {
           if (!this.isOpen || revision !== this.revision || !node.isConnected) return;
           row.evidence = entries;
           if (sources) sources.replaceWith(this.sourceNodes(row, entries));
           const hit = entries.find(e => !["title", "creator", "date", "publicationTitle", "publisher"].includes(e.field)) || entries.find(e => e.field === "creator");
-          if (hit) evidence.replaceChildren(evidenceNode(doc, hit));
-        }).catch(() => {});
+          if (hit?.target) evidence.replaceChildren();
+          else if (hit) evidence.replaceChildren(evidenceNode(doc, hit));
+          this.childList(evidence, entries, index);
+        }).catch(() => { if (node.isConnected && this.revision === revision) evidence.title = t("匹配详情暂不可用"); });
       }
       if (row.itemID) {
         locations.append(h(doc, "span", { class: "qs-location-loading", l10n: { text: "读取位置…" } }));
         this.app.locations.get(row.itemID).then(result => {
           if (!this.isOpen || revision !== this.revision || !node.isConnected) return;
-          row.locationResult = result; this.renderLocations(locations, row, result, spec); this.resizeToContent();
+          row.locationResult = result; this.renderLocations(locations, row, result, spec);
         }).catch(() => { if (node.isConnected && revision === this.revision) localize(locations, { text: "位置暂不可用" }); });
       }
     }
@@ -1174,7 +1601,6 @@ export class Launcher {
     if (selected < 0) selected = this.rows.findIndex(row => !row.contextOnly && !row.isDocument && row.location);
     if (selected < 0) selected = this.rows.findIndex(row => !row.contextOnly);
     this.select(Math.max(0, selected), false, !preservePreview, 0);
-    this.resizeToContent();
   }
   rowElement(index = this.selected) {
     const node = this.rowNodes?.[index];
@@ -1202,7 +1628,7 @@ export class Launcher {
   }
   more() { return this.mode === "outline" ? this.moreOutline() : this.pagedItemIDs ? this.moreItems() : this.morePicker(); }
   itemPage(ids, spec, withEvidence = false) {
-    const evidenceSpec = withEvidence && queryEvidenceSpec(spec);
+    const evidenceSpec = withEvidence && (this.app.search.evidencePlan?.(spec) || queryEvidenceSpec(spec));
     return Promise.all(ids.map(async itemID => {
       const row = await this.app.search.result(await Zotero.Items.getAsync(itemID), spec);
       if (withEvidence) row.evidence = this.app.search.metadataEvidence(this.app.search.metadataCache.get(itemID), itemID, evidenceSpec);
@@ -1270,9 +1696,14 @@ export class Launcher {
     if (progress.pending) this.message(t("大纲索引 {completed}/{documents} · {count} 个匹配", { ...progress, count }));
     else this.message(t("{scope} · {count} 个匹配", { scope, count }));
   }
-  canCopy() { return this.switchMode === "tabs" || !this.switchMode && this.mode === "items"; }
-  canSelectMany() { return !this.collectionPicker && this.switchMode !== "commands" && (this.canCopy() || ["outline", "directories"].includes(this.switchMode)); }
+  canCopy() {
+    if (this.switchMode !== "tabs") return !this.switchMode && this.mode === "items";
+    const rows = this.chosenRows();
+    return rows.length > 0 && rows.every(row => row.itemID && row.tabKind !== "note");
+  }
+  canSelectMany() { return !this.collectionPicker && (["tabs", "outline", "directories"].includes(this.switchMode) || this.canCopy()); }
   updateSelection(from = 0) {
+    this.updateTabOptions();
     const picked = this.picked?.size || 0;
     this.list?.setAttribute("aria-multiselectable", String(this.canSelectMany()));
     for (let index = from; index < (this.rowNodes?.length || 0); index++) {
@@ -1283,7 +1714,7 @@ export class Launcher {
       node?.setAttribute("data-qs-current", String(index === this.selected));
       const cell = node?.querySelector?.(":scope > .qs-result-main > .qs-result-title > .qs-result-tail") || node?.querySelector?.(":scope > .qs-outline-result") || node;
       let checkbox = cell?.querySelector?.(":scope > .qs-result-check");
-      if (this.canSelectMany() && !this.rows[index]?.contextOnly && cell && !checkbox) {
+      if (this.canSelectMany() && !this.rows[index]?.contextOnly && !node?.classList?.contains?.("qs-home") && cell && !checkbox) {
         checkbox = h(this.doc, "input", { class: "qs-result-check", type: "checkbox", l10n: { "aria-label": "选择条目", title: "选择条目；Shift 选择范围" } });
         checkbox.addEventListener("click", event => {
           event.stopPropagation();
@@ -1444,7 +1875,7 @@ export class Launcher {
     return new Promise(resolve => {
       this.win.clearTimeout(this.feedbackTimer); if (this.feedback) this.feedback.hidden = true; if (this.tooltip) this.tooltip.hidden = true;
       const state = Object.fromEntries(["switchMode", "inputMode", "mode", "context", "rows", "rowNodes", "selected", "ready", "itemIDs", "recentItemIDs", "pagedItemIDs",
-        "picked", "selectionAnchor", "selectionRevision", "resultKeyFocus", "filterBindings", "currentSpec", "resultSignature", "pickerRows", "pickerSignature", "pickerVisible", "pickerSize", "pageStart",
+        "picked", "selectionAnchor", "selectionRevision", "resultKeyFocus", "filterBindings", "currentSpec", "resultSignature", "pickerRows", "pickerSignature", "pickerVisible", "pageStart",
         "directoryStart", "advancedSpec", "nativeConditions"].map(key => [key, this[key]]));
       this.collectionPicker = { libraryID, resolve, state, value: this.input.value, caret: [this.input.selectionStart, this.input.selectionEnd],
         scopes: this.inputScopes.records, preview: !this.preview.hidden, advancedHidden: this.advanced.hidden, sourcesHidden: this.sources.hidden,
@@ -1542,6 +1973,7 @@ export class Launcher {
     index = Math.max(0, Math.min(index, this.rows.length - 1));
     if (this.rows[index].contextOnly) return;
     const previous = this.selected; this.selected = index;
+    this.updateTabOptions();
     if (refreshFrom !== undefined) this.updateSelection(refreshFrom);
     else if (previous !== index) {
       for (const cursor of [previous, index]) {
@@ -1552,6 +1984,11 @@ export class Launcher {
     }
     this.input.setAttribute("aria-activedescendant", `qs-option-${this.selected}`);
     if (scroll) {
+      const suggestion = this.suggestion;
+      if (suggestion?.filter) {
+        const match = suggestion.choices.findIndex(c => sameResult(c.row, this.rows[index]));
+        if (match >= 0 && match !== suggestion.index) this.highlightSuggestion(match);
+      }
       const node = this.rowElement();
       if (this.mode === "outline") scrollOutlineRow(this.list, node);
       else if (node && this.list.clientHeight) {
@@ -1591,7 +2028,8 @@ export class Launcher {
         }
         finally { if (!this.isOpen || this.switchMode !== "commands") this.app.commands.dispose(this.win); if (!this.isOpen) this.onHide?.(); }
         return;
-      } else if (web && (this.switchMode === "tabs" || !this.switchMode && this.mode === "items")) success = await this.app.openItemURL(row);
+      } else if (this.switchMode === "tabs" && (!row.itemID || row.tabKind === "note")) success = await this.app.openTab(row);
+      else if (web && (this.switchMode === "tabs" || !this.switchMode && this.mode === "items")) success = await this.app.openItemURL(row);
       else if (this.switchMode === "tabs") success = shifted ? await this.app.openPDFWindow(row) : await this.app.openTab(row);
       else if (this.switchMode === "outline") {
         if (!row.location) return;
@@ -1620,30 +2058,45 @@ export class Launcher {
       if (current()) this.message("定位已取消"); return false;
     } catch (error) { if (current()) this.message(error?.message || "打开失败", true); return false; }
   }
-  async applyAll() {
+  chooseResultsTarget() {
     if (!this.ready || this.switchMode) return;
+    const choices = [{ title: t("新窗口"), target: { type: "window" } }, ...this.app.resultTargets()];
+    this.showTargets(this.targetMenu, "选择结果窗口或标签页", choices.map(({ title, target }) => ({ title, run: () => this.applyAll(target) })));
+  }
+  async applyAll(target) {
+    if (!this.ready || this.switchMode || this.applyingResults) return;
     const revision = this.revision, openRevision = this.openRevision, mode = this.mode;
-    let signature;
+    let signature, sourceScope;
     const current = () => {
       if (!this.isOpen || openRevision !== this.openRevision || mode !== this.mode) return false;
       if (signature === undefined) return revision === this.revision;
-      try { return signature === JSON.stringify(this.spec()); } catch { return false; }
+      try {
+        const next = this.spec();
+        return signature === JSON.stringify(sourceScope ? { ...next, scope: sourceScope } : next);
+      } catch { return false; }
     };
+    this.applyingResults = true; this.allowOutsideFocus = true;
     try {
       const spec = this.spec();
       signature = JSON.stringify(spec);
+      // Selecting a destination tab must not replace the source of a current-collection query.
+      if (target && this.query().current) sourceScope = spec.scope;
       const startingView = this.win?.ZoteroPane?.libraryView;
-      const main = await this.app.ensureMainWindow(this.win, current);
-      if (!current()) return false;
-      const native = this.app.nativeFor(main);
-      if (!native || startingView && native.pane !== startingView) return false;
-      const success = await native.applyQuery(spec);
-      if (!current() || success === false || native.closed) return false;
+      const destination = target && await this.app.resultsTarget(this.win, target, spec, current);
+      if (target && !destination) return false;
+      const main = target ? destination.main : await this.app.ensureMainWindow(this.win, current);
+      const valid = destination?.valid || current;
+      if (!valid()) return false;
+      const native = target ? destination.native : this.app.nativeFor(main);
+      if (!native || !target && startingView && native.pane !== startingView) return false;
+      const success = await native.applyQuery(spec, valid);
+      if (!valid() || success === false || native.closed) return false;
       if (main.closed) throw new Error(t("主窗口已关闭，请重试"));
       if (native.pane?.tabID && main.ZoteroPane.libraryView !== native.pane) return false;
       if (main.Zotero_Tabs && !main.Zotero_Tabs.selectedIsLibrary) main.Zotero_Tabs.select(native.pane?.tabID || "zotero-pane");
       main.focus(); this.hide({ restoreFocus: false }); return true;
     } catch (error) { if (current()) this.message(error.message, true); return false; }
+    finally { this.applyingResults = false; this.allowOutsideFocus = false; }
   }
   chooseCommandSource(row) {
     const query = this.query();
@@ -1659,7 +2112,6 @@ export class Launcher {
     this.previewButton.setAttribute("aria-expanded", String(!this.preview.hidden));
     if (!this.preview.hidden) this.updatePreview(this.revision);
     else { this.cancelPickerPreview(); this.previewRevision = (this.previewRevision || 0) + 1; this.disposePDF(); }
-    this.resizeToContent();
     this.queueFill();
   }
   disposePDF() {
@@ -1767,7 +2219,7 @@ export class Launcher {
     const previous = this.pdfPreview?.row;
     if (!sameResult(row, previous) || row.itemID !== previous.itemID || row.attachmentID !== previous.attachmentID || row.pageIndex !== previous.pageIndex) {
       this.preview.scrollTop = 0;
-      if (!row.itemID) this.disposePDF();
+      if (!row.itemID || row.tabKind === "note") this.disposePDF();
       else {
         this.pdfPreview ||= new PDFPreview(this.win, { onClose: () => this.hide(), onScroll: delta => this.preview.scrollBy(0, delta) });
         this.pdfPreview.load(row);
@@ -1785,10 +2237,10 @@ export class Launcher {
       if (revision !== this.revision || index !== this.selected || request !== this.previewRevision || !this.isOpen) return;
       this.renderLocations(locations, row, result, spec);
     } else locations.textContent = row.path || "";
-    if (row.itemID && this.mode === "items" && (spec?.text.trim() || spec?.nativeConditions?.length || spec?.filters?.length)) {
+    if (row.itemID && this.mode === "items" && (spec?.text.trim() || spec?.queryTree || spec?.nativeConditions?.length || spec?.filters?.length)) {
       const evidence = h(doc, "div", { class: "qs-preview-evidence", l10n: { "aria-label": "匹配依据" } }); this.preview.append(evidence);
       try {
-        const entries = await this.app.search.evidenceForItem(await Zotero.Items.getAsync(row.itemID), spec);
+        const entries = await this.evidenceForRow(row, spec);
         if (revision !== this.revision || index !== this.selected || request !== this.previewRevision || !this.isOpen) return;
         const inline = { title: headingText, creator: authorText, date: yearText, abstractNote: abstract }, extra = [];
         for (const entry of entries) {
@@ -1800,14 +2252,13 @@ export class Launcher {
           } else extra.push(entry);
         }
         if (sources) sources.replaceWith(this.sourceNodes(row, entries));
-        evidence.replaceChildren(...extra.map(e => evidenceNode(doc, e)));
+        evidence.replaceChildren(...extra.map(e => e.target ? this.childButton(e) : evidenceNode(doc, e)));
         if (!entries.length) evidence.remove();
         else if (!extra.length) evidence.remove();
       } catch { localize(evidence, { text: "匹配详情暂不可用" }); }
     }
     if (revision !== this.revision || index !== this.selected || request !== this.previewRevision || !this.isOpen) return;
     if (abstract) this.preview.append(h(doc, "h4", { l10n: { text: "摘要" } }), abstract);
-    this.resizeToContent();
   }
   async saveCurrentSearch() {
     if (this.switchMode) return false;
@@ -1874,6 +2325,7 @@ export class Launcher {
     if (query.complete === false) { this.message(query.error || "检索式尚未完成", true); return; }
     if (query.kind === "outline" || query.scopedOutline) { this.message("PDF 大纲条件无法迁移到原生高级搜索", true); return; }
     if (query.kind === "tabs" || query.scopedTabs) { this.message("已打开标签页条件无法迁移到原生高级搜索", true); return; }
+    if (usesMissingPDF(query.queryTree)) { this.message("无 PDF 条件无法在原生高级搜索中编辑", true); return; }
     try {
       tokenize(query.text);
       let spec = this.spec();
@@ -1938,7 +2390,64 @@ export class Launcher {
     } catch (error) { this.stopAdvancedHeight(); this.widget = null; this.message(t("高级条件加载失败：{error}", { error: error.message }), true); }
   }
   keydown(event) {
+    if (this.workspacePage?.open || this.workspacePage?.quick) return this.workspacePage.keydown(event);
     if (event.defaultPrevented || event.isComposing || this.composing) return;
+    if (this.targetButton && event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation(); this.targetButton.focus(); this.closeTargets(); return;
+    }
+    if (this.targetButton && event.target.closest?.(".qs-targets")) {
+      const next = { ArrowDown: event.target.nextElementSibling || this.targets.firstElementChild,
+        ArrowUp: event.target.previousElementSibling || this.targets.lastElementChild,
+        Home: this.targets.firstElementChild, End: this.targets.lastElementChild }[event.key];
+      if (next || event.key === "Enter" || event.key === " ") {
+        event.preventDefault(); event.stopPropagation();
+        if (next) next.focus(); else if (!event.repeat) event.target.click();
+        return;
+      }
+    }
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowRight" && this.mode === "items" && this.ready && event.target === this.input) {
+      const row = this.rowNodes?.[this.selected], toggle = row?.querySelector?.(".qs-toggle-hits");
+      if (toggle) {
+        event.preventDefault(); event.stopPropagation();
+        if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+        row.querySelector(".qs-child-hit")?.focus();
+        return;
+      }
+    }
+    const child = event.target.closest?.(".qs-child-hit, .qs-toggle-hits");
+    if (child) {
+      if (["Enter", " "].includes(event.key)) {
+        event.preventDefault(); event.stopPropagation(); if (!event.repeat) child.click(); return;
+      }
+      if (["Escape", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        event.preventDefault(); event.stopPropagation();
+        const next = event.key === "ArrowDown" ? child.nextElementSibling : event.key === "ArrowUp" ? child.previousElementSibling : null;
+        if (next?.matches(".qs-child-hit")) next.focus();
+        else if (event.key !== "ArrowDown") {
+          const toggle = child.closest(".qs-row-evidence")?.querySelector(".qs-toggle-hits");
+          if (toggle?.getAttribute("aria-expanded") === "true") toggle.click();
+          this.input.focus();
+        }
+        return;
+      }
+    }
+    if (this.suggestion && event.target === this.input && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      const choice = this.suggestion;
+      if (event.altKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+        event.preventDefault(); event.stopPropagation();
+        const count = choice.choices.length;
+        this.highlightSuggestion((choice.index + (event.key === "ArrowLeft" ? -1 : 1) + count) % count);
+        if (choice.filter) {
+          const row = choice.choices[choice.index].row;
+          const index = this.rows.findIndex(r => sameResult(r, row));
+          if (index >= 0 && index !== this.selected) this.select(index);
+        }
+        return;
+      }
+      if (!event.altKey && event.key === "Tab") {
+        event.preventDefault(); event.stopPropagation(); this.completeSuggestion(choice.index); return;
+      }
+    }
     if (this.clipboardDraft && event.target === this.input) {
       const accept = event.key === "Enter" || event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey;
       this.finishClipboardDraft(accept);
@@ -1975,14 +2484,26 @@ export class Launcher {
       return;
     }
     if (event.target === this.input && event.key === ")" && this.input.selectionStart === this.input.selectionEnd
-      && this.inputScopes?.skipClosing(this.input.selectionEnd)) {
-      event.preventDefault(); this.input.setSelectionRange(this.input.selectionEnd + 1, this.input.selectionEnd + 1); this.schedule(0); return;
+      && this.input.value[this.input.selectionEnd] === ")" && this.inputScopes) {
+      const caret = this.input.selectionEnd;
+      const group = !this.switchMode && this.inputScopes.blockAt(caret, this.query());
+      // Typing an existing closing delimiter is a caret move, even for ().
+      if (this.inputScopes.skipClosing(caret, group)) {
+        event.preventDefault(); this.input.setSelectionRange(caret + 1, caret + 1); this.moveCaret(); return;
+      }
     }
-    if (event.key === "Tab" && event.target === this.input && !this.switchMode && !this.advancedSpec && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const leave = this.inputScopes?.leave(this.input.selectionEnd, this.query());
+    if ((event.key === "Tab" || event.key === " " && !resultKeys) && event.target === this.input && !this.switchMode && !this.advancedSpec &&
+        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && this.inputScopes && this.input.selectionStart === this.input.selectionEnd) {
+      const leave = finishField(this.input.value, this.input.selectionEnd, this.query(), this.inputScopes, this.prefixes(), event.key === " ");
       if (leave) {
-        event.preventDefault(); this.input.value = leave.value; this.inputScopes.sync(leave.value, this.prefixes());
-        this.input.setSelectionRange(leave.caret, leave.caret); this.schedule(0); return;
+        event.preventDefault(); event.stopPropagation?.();
+        // A quick Tab may beat the next paint or the author index. Only the
+        // current edit may consume it, and a miss still exits the condition.
+        if (event.key === "Tab" && !this.ready && this.canCompletePicker(this.query())) {
+          if (this.inputFrame != null) this.schedule(0);
+          this.pendingTab = { revision: this.revision, leave };
+        } else this.commitField(leave);
+        return;
       }
     }
     if (event.key === "Tab") {

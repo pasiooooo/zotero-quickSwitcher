@@ -11,7 +11,13 @@ async function checkPreferences({ app, win, report, stage, check, until, delay }
   const tabs = [...root.querySelectorAll('[role="tab"]')];
   report.prefs = { badge: rect(badge).width, language: rect(language).width,
     group: prefs.getComputedStyle(root.querySelector(".qs-pref-group")).backgroundColor, tabs: tabs.length };
-  check(rect(badge).width === 40 && rect(language).width >= 124 && tabs.length === 6, "preferences header");
+  check(rect(badge).width === 40 && rect(language).width >= 124 && tabs.length === 5, "preferences header");
+  const general = doc.getElementById("qs-pref-general"), actions = root.querySelector(".qs-pref-actions");
+  check(!general.hidden && tabs[0].id === "qs-tab-general" && general.contains(actions) &&
+    actions.querySelectorAll("button").length === 3 && general.querySelector('[data-pref="theme"]') &&
+    general.querySelector('[data-pref="davURL"]'), "General is first and contains appearance, WebDAV and config actions");
+  const workspaceKey = root.querySelector('[data-pref="workspaceShortcut"]');
+  check(QA.modern ? workspaceKey?.value === "Alt+Shift+;" : !workspaceKey, "workspace shortcut availability");
   check(prefs.getComputedStyle(root).backgroundColor === "rgba(0, 0, 0, 0)" &&
     ["rgb(248, 248, 250)", "rgb(44, 44, 46)"].includes(report.prefs.group), "Suppl background and option colors");
   for (const lang of ["zh-CN", "en-US", "auto"]) {
@@ -21,7 +27,8 @@ async function checkPreferences({ app, win, report, stage, check, until, delay }
     for (const tab of tabs) {
       tab.click();
       const panel = doc.getElementById(tab.getAttribute("aria-controls"));
-      check(!panel.hidden && rect(panel).height > 0 && root.scrollWidth <= root.clientWidth + 1, lang + " " + tab.id);
+      check(!panel.hidden && rect(panel).height > 0 && root.scrollWidth <= root.clientWidth + 1 &&
+        !!rect(actions).height === (panel === general), lang + " " + tab.id);
     }
     tabs[0].click();
     await delay(80);

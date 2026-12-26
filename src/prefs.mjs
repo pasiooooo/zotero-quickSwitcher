@@ -14,6 +14,7 @@ export const QUERY_HISTORY_LIMIT = 30;
 export const DEFAULTS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEFAULT_PREFIXES).map(([type, marker]) => [`${type}Prefix`, marker])),
   launcherShortcut: "Alt+O", tabsShortcut: "Alt+;", advancedShortcut: "Alt+F", outlineShortcut: "Alt+'", directoryShortcut: "Alt+/", commandShortcut: "Alt+P",
+  workspaceShortcut: "Alt+Shift+;",
   globalShortcut: "Alt+Shift+O",
   defaultScope: "library", recursive: true,
   fields: ["title", "creator", "date", "DOI", "citationKey", "tag", "abstractNote"],
@@ -35,8 +36,9 @@ export const DEFAULTS = Object.freeze({
 const numeric = { limit: [5, 200], locationsVisible: [1, 8], clipboardSeconds: [1, 60], fontSize: [12, 22], width: [30, 100], height: [40, 100], syncInterval: [15, 3600] };
 const choices = { language: ["auto", "en-US", "zh-CN"], defaultScope: ["library", "all"], theme: ["auto", "light", "dark"], density: ["compact", "normal", "spacious"] };
 const privateSettings = new Set(["deviceID", "clock", "davUsername", "recentItems", "lastQuery", "lastQueryBindings", "lastQueryScopes", "queryHistory"]);
-// A system-wide chord belongs to one machine, so files and sync never carry it.
-const deviceSettings = new Set(["globalShortcut"]);
+// Workspace layouts and the system-wide hotkey are local to one machine.
+// Keep the existing shortcut group readable on clients without workspaces.
+const deviceSettings = new Set(["globalShortcut", "workspaceShortcut"]);
 const shortcutNames = ["launcherShortcut", "tabsShortcut", "advancedShortcut", "outlineShortcut", "directoryShortcut", "commandShortcut"];
 export const MODE_PREFIXES = Object.freeze({ tabsPrefix: "tabsShortcut", outlinePrefix: "outlineShortcut", directoryPrefix: "directoryShortcut" });
 const prefixNames = Object.keys(DEFAULT_PREFIXES).map(type => `${type}Prefix`);
@@ -127,7 +129,8 @@ export function validatePreference(name, value, migrating = false) {
   if (numeric[name] && (!Number.isInteger(value) || value < numeric[name][0] || value > numeric[name][1])) throw new Error(t("设置 {name} 超出范围", { name }));
   if (choices[name] && !choices[name].includes(value)) throw new Error(t("设置 {name} 的值无效", { name }));
   if (name === "globalShortcut") { if (value !== "") hotkeyFromShortcut(value); }
-  else if (name.endsWith("Shortcut") && !(name === "tabsShortcut" && value === "native")) keyAttributes(parseShortcut(value, !!globalThis.Zotero?.isMac));
+  else if (name.endsWith("Shortcut") && !(name === "tabsShortcut" && value === "native") &&
+    !(name === "workspaceShortcut" && value === "")) keyAttributes(parseShortcut(value, !!globalThis.Zotero?.isMac));
   if (!migrating && Object.values(MODE_PREFIXES).includes(name)) shortcutPrefix(value);
   if (prefixNames.includes(name)) {
     if (value === "Space" || value === "空格") value = " ";
@@ -212,7 +215,18 @@ export class Prefs {
       this.errors.delete(name); return checked;
     } catch (error) { this.errors.set(name, error.message); return clone(DEFAULTS[name]); }
   }
-  set(name, value) { this.apply([[name, value]]); }
+  set(name, value) {
+    if (value && (name === "workspaceShortcut" || shortcutNames.includes(name) && Zotero.getMainWindow?.()?.Zotero_Tabs?.addLibraryTab)) {
+      const keys = name === "workspaceShortcut" ? shortcutNames : ["workspaceShortcut"];
+      const signature = shortcutSignature(value);
+      for (const other of keys) {
+        const key = this.get(other);
+        if (key && shortcutSignature(key) === signature) throw new Error(t("与{name}重复，请选择其他组合", { name: t(descriptions[other]) }));
+      }
+      if (signature === shortcutSignature("Alt+Shift+P")) throw new Error(t("Alt+Shift+P 预留给命令面板"));
+    }
+    this.apply([[name, value]]);
+  }
   migrateInputSettings() {
     const read = name => { try { return Zotero.Prefs.get(`quickswitcher.${name}`); } catch { return undefined; } };
     const version = read("inputSchemaVersion");
@@ -331,12 +345,13 @@ export async function writeCustomCredential(prefs, secret) {
 }
 
 const descriptions = {
+  workspaceShortcut: "工作空间快捷键",
   authorPrefix: "作者引导符", tagPrefix: "标签引导符", directoryPrefix: "目录引导符", yearPrefix: "年份引导符", venuePrefix: "出版来源引导符", typePrefix: "条目类型引导符", currentPrefix: "当前目录引导符", outlinePrefix: "大纲引导符", fulltextPrefix: "全部字段引导符", tabsPrefix: "标签页引导符",
   launcherShortcut: "检索快捷键", globalShortcut: "全局快捷键", tabsShortcut: "标签页快捷键", advancedShortcut: "高级搜索快捷键", outlineShortcut: "大纲快捷键", directoryShortcut: "目录快捷键", commandShortcut: "命令快捷键",
   defaultScope: "默认搜索范围", recursive: "包含子文件夹", locationsVisible: "结果中显示的文件夹路径数量",
   restoreQuery: "恢复上次查询", preview: "默认展开预览", theme: "主题", density: "列表密度",
   clipboardSearch: "使用最近复制的文字", clipboardSeconds: "复制后有效时长（秒）",
-  language: "界面语言", fontSize: "字号", width: "最大宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
+  language: "界面语言", fontSize: "字号", width: "面板宽度（%）", height: "最大高度（%）", highlightColor: "高亮颜色",
   citationStyle: "默认 CSL", citationFont: "引用字体", citationFontSize: "引用字号（pt）", citationLocale: "引用语言",
   syncEnabled: "启用 WebDAV 自动同步", syncSettings: "同步插件配置", syncInterval: "后台检查间隔（秒）", davURL: "WebDAV 地址", davUsername: "用户名",
 };
@@ -402,8 +417,9 @@ export function renderPreferences(win, app) {
   };
   const field = (panel, name, note) => {
     const value = app.prefs.get(name), global = name === "globalShortcut";
+    const optionalShortcut = deviceSettings.has(name);
     const mode = panel.getAttribute("data-qs-pref-mode");
-    const caption = ["tabs", "outline", "directories", "commands"].includes(mode) ? name.endsWith("Shortcut") ? "快捷键" : name.endsWith("Prefix") ? "引导符" : descriptions[name]
+    const caption = name === "workspaceShortcut" ? descriptions[name] : ["tabs", "outline", "directories", "commands"].includes(mode) ? name.endsWith("Shortcut") ? "快捷键" : name.endsWith("Prefix") ? "引导符" : descriptions[name]
       : ["fields", "scope"].includes(mode) ? descriptions[name].replace(/引导符$/u, "") : descriptions[name];
     let input;
     if (choices[name]) {
@@ -424,7 +440,7 @@ export function renderPreferences(win, app) {
       if (numeric[name]) { input.min = numeric[name][0]; input.max = numeric[name][1]; }
     }
     const save = next => {
-      const conflicts = name.endsWith("Shortcut") && !global && next !== "native" ? findShortcutConflicts(Zotero.getMainWindow?.() || win, next)
+      const conflicts = name.endsWith("Shortcut") && !global && next && next !== "native" ? findShortcutConflicts(Zotero.getMainWindow?.() || win, next)
         .filter(id => !(name === "advancedShortcut" && id === "key_advancedSearch")) : [];
       app.prefs.set(name, next); installStyle(doc, app.prefs);
       say(conflicts.length ? "此组合也被其他动作使用，Quick Switcher 会优先响应。" : global && !next ? "全局快捷键已停用" : "设置已保存");
@@ -437,7 +453,7 @@ export function renderPreferences(win, app) {
     if (name.endsWith("Shortcut") || prefix) {
       input.setAttribute("readonly", "true");
       localize(input, { "aria-label": descriptions[name], title: prefix ? "点击或按 Enter 后录入字符；Shift 可输入标点，Space 和 Tab 直接按键；Esc 取消"
-        : global ? "点击后按下组合键；Backspace 或 Delete 停用；Esc 取消" : "点击后按下组合键；Esc 取消" });
+        : optionalShortcut ? "点击后按下组合键；Backspace 或 Delete 停用；Esc 取消" : "点击后按下组合键；Esc 取消" });
       input.className = "qs-shortcut-input";
       // Platforms without a global hotkey backend keep the stored value visible but inert.
       if (global && !Zotero.isWin && !Zotero.isMac) input.disabled = true;
@@ -445,7 +461,7 @@ export function renderPreferences(win, app) {
         delete input.dataset.recording;
         let current = app.prefs.get(name);
         if (prefix) input.value = current === " " ? "Space" : current === "\t" ? "Tab" : current;
-        else if (global) input.value = current ? shortcutLabel(current, !!Zotero.isMac) : t("已停用");
+        else if (optionalShortcut) input.value = current ? shortcutLabel(current, !!Zotero.isMac) : t("已停用");
         else if (current === "native") {
           const nativeKey = Zotero.getMainWindow?.()?.document.getElementById("key_showTabsMenu");
           const chord = nativeKey && nativeShortcut(nativeKey, !!Zotero.isMac);
@@ -468,7 +484,7 @@ export function renderPreferences(win, app) {
         event.preventDefault(); event.stopPropagation();
         if (event.key === "Escape" && unmodified) { display(); say("已取消修改"); return; }
         try {
-          if (global && unmodified && !event.shiftKey && ["Backspace", "Delete"].includes(event.key)) { save(""); display(); return; }
+          if (optionalShortcut && unmodified && !event.shiftKey && ["Backspace", "Delete"].includes(event.key)) { save(""); display(); return; }
           const altGraph = event.getModifierState?.("AltGraph");
           if (prefix && (event.metaKey || event.ctrlKey && !altGraph || event.altKey && !altGraph && !Zotero.isMac)) throw new Error(t("请按字符录入引导符，使用 Shift 输入标点"));
           const next = prefix ? validatePreference(name, event.key) : shortcutFromEvent(event, !!Zotero.isMac);
@@ -508,6 +524,7 @@ export function renderPreferences(win, app) {
     }
     group.append(element(doc, "p", { class: "qs-pref-help", l10n: { text: "每个组合执行一个动作，可留空；多个组合可用同一动作。" } }));
   };
+  const general = addPanel("general", "通用");
   const search = addPanel("search", "检索");
   const items = section(search, "条目检索", "items");
   field(items, "launcherShortcut");
@@ -604,18 +621,18 @@ export function renderPreferences(win, app) {
   switching.append(element(doc, "p", { class: "qs-pref-desc", l10n: { text: "引导符与快捷键主键同步，仅用于文献检索条件。切换模式只匹配文字。" } }));
   for (const [mode, title, shortcut, marker] of [["tabs", "标签页", "tabsShortcut", "tabsPrefix"], ["outline", "大纲", "outlineShortcut", "outlinePrefix"], ["directories", "目录", "directoryShortcut", "directoryPrefix"]]) {
     const group = section(switching, title, mode);
-    field(group, shortcut); field(group, marker); actionFields(group, mode);
+    field(group, shortcut);
+    if (mode === "tabs" && Zotero.getMainWindow?.()?.Zotero_Tabs?.addLibraryTab) field(group, "workspaceShortcut", "打开工作空间管理页。仅在本机生效。");
+    field(group, marker); actionFields(group, mode);
   }
   field(section(addPanel("commands", "命令"), "命令面板", "commands"), "commandShortcut", "@：选择 Zotero 或插件 · Enter：执行命令 · Tab：跳出来源");
-  const appearance = addPanel("appearance", "外观");
-  const look = section(appearance, "界面", "look");
+  const look = section(general, "外观", "look");
   for (const name of ["theme", "density", "fontSize", "highlightColor"]) field(look, name);
-  const size = section(appearance, "面板", "panel", "尺寸按当前窗口计算，默认宽 62%、高 80%。预览计入上限。");
+  const size = section(general, "面板", "panel", "各页面共用同一宽度，默认占窗口的 62%。预览在面板内展开。");
   for (const name of ["width", "height", "preview"]) field(size, name);
-  const sync = addPanel("sync", "WebDAV 同步");
-  const automatic = section(sync, "自动同步", "sync");
+  const automatic = section(general, "WebDAV 同步", "sync");
   for (const name of ["syncEnabled", "syncSettings", "syncInterval"]) field(automatic, name);
-  const connection = section(sync, "连接", "connection");
+  const connection = section(general, "连接", "connection");
   const connectionFields = [field(connection, "davURL"), field(connection, "davUsername")];
   const credential = element(doc, "input", { type: "password", autocomplete: "new-password", l10n: { placeholder: "输入后自动保存", "aria-label": "WebDAV 凭据" } });
   option(connection, "凭据", credential);
@@ -696,7 +713,8 @@ export function renderPreferences(win, app) {
     tools.append(element(doc, "button", { type: "button", l10n: { text }, onclick: async () => { try { await handler(); say("操作完成；重新进入此面板可查看更新后的值"); } catch (error) { say(error.message, true); } } }));
   }
   selectTab(0);
-  root.append(tools, status);
+  general.append(tools);
+  root.append(status);
   if (app.prefs.errors.get("inputMigration")) say(t("输入配置需要修复：{error}", { error: app.prefs.errors.get("inputMigration") }), true);
   else if (app.prefs.errors.size) say("部分设置无法读取，正在使用默认值。重新保存相关设置即可修复。", true);
 }

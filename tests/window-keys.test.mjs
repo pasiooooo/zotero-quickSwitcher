@@ -166,6 +166,35 @@ test("duplicate configured chords have one owner and conflict reporting excludes
   manager.destroy();
 });
 
+test("Shift+semicolon opens workspaces independently of tabs and preserves existing custom keys", () => {
+  for (const reader of [false, true]) {
+    const f = setup({ reader });
+    f.settings.tabsShortcut = "Alt+;";
+    f.settings.workspaceShortcut = "Alt+Shift+;";
+    f.callbacks.workspaces = event => { f.calls.push({ name: "workspaces", event }); };
+    const keys = installWindowKeys(f.win, f.prefs, f.callbacks);
+    const press = (key, extra = {}) => {
+      const event = new Event("keydown", { cancelable: true });
+      Object.assign(event, { key, code: "Semicolon", altKey: true, shiftKey: true, ...extra });
+      f.win.dispatchEvent(event); return event.defaultPrevented;
+    };
+    assert.equal(f.get("qs-key-workspaces").getAttribute("modifiers"), "alt,shift");
+    assert.ok(press(";", { shiftKey: false }));
+    assert.ok(press(":"));
+    assert.ok(press("；"));
+    assert.ok(press(":", { repeat: true }));
+    assert.ok(!press(":", { isComposing: true }));
+    f.settings.tabsShortcut = "Alt+:";
+    keys.refresh();
+    assert.equal(f.get("qs-key-workspaces"), null);
+    assert.ok(press(":"));
+    f.settings.tabsShortcut = "Alt+;"; f.settings.workspaceShortcut = ""; keys.refresh();
+    assert.ok(!press(":"));
+    assert.deepEqual(f.calls.map(call => call.name), ["tabs", "workspaces", "workspaces", "tabs"]);
+    keys.destroy();
+  }
+});
+
 test("priority keydown consumes a configured Alt chord before other handlers and activates once", () => {
   const f = setup(); f.settings.launcherShortcut = "Alt+F";
   const manager = installWindowKeys(f.win, f.prefs, f.callbacks);

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Prefs, renderPreferences, DEFAULTS } from "./prefs.mjs";
 import { SearchService } from "./search.mjs";
+import { usesMissingPDF } from "./inline-query.mjs";
+import { libraryInfo, orderTabs, tabDescription, tabKind, windowContexts } from "./window-tabs.mjs";
+import { Workspaces, libraryStateWithQuery } from "./workspaces.mjs";
 import { LocationService } from "./locations.mjs";
 import { DirectoryCounts } from "./directory-counts.mjs";
 import { OutlineService } from "./outline.mjs";
@@ -29,6 +32,8 @@ class Application {
     this.data = data; this.windows = new Map(); this.stopped = false;
     this.tabVisits = new WeakMap(); this.readerVisits = new WeakMap(); this.recentReads = new Map(); this.visitSequence = 0;
     this.pendingWindows = new Map();
+    this.tabHandles = new WeakMap();
+    this.windowNumbers = new WeakMap(); this.windowSequence = 0;
     this.prefs = new Prefs(name => this.preferenceChanged(name), entries => this.config?.changed(entries).catch(error => {
       this.logError(error); this.sync?.say("pending", "配置保存失败，等待重试"); this.sync?.schedule();
     }));
@@ -42,11 +47,13 @@ class Application {
     this.outline = new OutlineService({ metadata: item => this.search.result(item, this.makeSpec(null), []), onInvalidate: () => this.invalidate(), onError: error => this.logError(error) });
     this.layout = new LayoutStore({ prefs: this.prefs, onChange: () => this.layoutChanged() });
     this.commands = new CommandService(this);
+    this.workspaces = new Workspaces(this);
     this.clipboard = new ClipboardService(this.prefs);
     this.hotkey = new GlobalHotkey(); this.hotkeyError = "";
   }
   async init() {
     await this.layout.init();
+    await this.workspaces.init();
     this.savedQueries = new SavedQueryAdapter(this).init();
     await this.outline.init();
     this.config = await new ConfigStore({ prefs: this.prefs, deviceID: this.layout.deviceID,
@@ -117,8 +124,13 @@ class Application {
     const launcher = this.launcherFor(win);
     if (!launcher || launcher.composing) return;
     const entry = this.windows.get(win);
-    entry.topmostCleanup?.();
-    if (!entry.topmostRegistered) { entry.topmostRegistered = true; entry.cleanups.push(() => entry.topmostCleanup?.()); }
+    const releaseTopmost = () => {
+      const cleanup = entry.topmostCleanup;
+      entry.topmostCleanup = null;
+      cleanup?.();
+    };
+    releaseTopmost();
+    if (!entry.topmostRegistered) { entry.topmostRegistered = true; entry.cleanups.push(releaseTopmost); }
     if (!screen) {
       const scale = win.devicePixelRatio || 1, current = win.screen;
       screen = { left: current.availLeft * scale, top: current.availTop * scale, width: current.availWidth * scale, height: current.availHeight * scale };
@@ -127,12 +139,16 @@ class Application {
     const native = win.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIBaseWindow);
     native.setPositionAndSize(bounds.left, bounds.top, bounds.width, bounds.height, true);
     launcher.root.classList.add("qs-global");
-    launcher.onHide = () => { entry.topmostCleanup?.(); native.visibility = false; };
+    launcher.onHide = () => { releaseTopmost(); native.visibility = false; };
+    launcher.onRequestWindowFocus = () => {
+      releaseTopmost();
+      if (!Zotero.isWin) Zotero.Utilities.Internal.activate(win);
+      try { entry.topmostCleanup = keepGlobalWindowOnTop(win, { onError: error => this.logError(error) }); }
+      catch (error) { this.logError(error); entry.topmostCleanup = null; win.focus(); }
+    };
     launcher.show("items", false, sourceApp);
     native.visibility = true;
-    if (!Zotero.isWin) Zotero.Utilities.Internal.activate(win);
-    try { entry.topmostCleanup = keepGlobalWindowOnTop(win, { onError: error => this.logError(error) }); }
-    catch (error) { this.logError(error); entry.topmostCleanup = null; }
+    launcher.onRequestWindowFocus();
     launcher.input.focus();
   }
   mainWindowFor(win) { return win?.ZoteroPane && !win.closed ? win : Zotero.getMainWindow(); }
@@ -162,6 +178,55 @@ class Application {
     return this.windows.get(win)?.views.get(pane?.libraryView || pane);
   }
   nativeFor(win) { return this.viewFor(win)?.native; }
+  resultTargets() {
+    const choices = [];
+    const contexts = windowContexts(this.mainWindows());
+    for (const [win, { label, home, info }] of contexts) {
+      const prefix = contexts.size > 1 ? label : "";
+      for (const tab of win.Zotero_Tabs._tabs) {
+        if (tabKind(win, tab) !== "library") continue;
+        const { title, detail } = home === tab ? info : libraryInfo(win, tab);
+        choices.push({ title: [prefix, (!prefix || home !== tab) && title, detail].filter(Boolean).join(" · "),
+          target: { type: "existing", win, tabID: tab.id, handle: this.tabHandle(tab) } });
+      }
+      choices.push({ title: [prefix, t("新建文库标签页")].filter(Boolean).join(" · "), target: { type: "tab", win } });
+    }
+    return choices;
+  }
+  async resultsTarget(owner, target, spec, current) {
+    let main = target.win || this.mainWindowFor(owner);
+    const row = spec.scope.type === "collection" ? "C" + Zotero.Collections.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.collectionKey)
+      : spec.scope.type === "search" ? "S" + Zotero.Searches.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.searchKey)
+      : "L" + (spec.scope.libraryID || Zotero.Libraries.userLibraryID);
+    const state = { collections: [row], focusedCollection: row };
+    if (!current()) return;
+    let tabID;
+    if (target.type === "window") {
+      main = Zotero.openMainWindow({ libraryTabState: state });
+      const deadline = Date.now() + 15000;
+      while (current() && !main.closed && !this.stopped && Date.now() < deadline && !main.Zotero_Tabs?.selectedIsLibrary) {
+        await Zotero.Promise.delay(25);
+      }
+      if (!current() || this.stopped) return;
+      if (main.closed || !main.Zotero_Tabs?.selectedIsLibrary) throw new Error(t("主窗口未能准备就绪，请重试"));
+      tabID = main.Zotero_Tabs.selectedID;
+    } else if (target.type === "existing") {
+      const resolved = this.resolveTab(target);
+      if (tabKind(resolved.win, resolved.tab) !== "library") throw new Error(t("标签页已关闭，请重新检索"));
+      main = resolved.win; tabID = resolved.tab.id;
+      main.Zotero_Tabs.select(tabID);
+    } else {
+      if (!main || main.closed || !main.Zotero_Tabs?.addLibraryTab) throw new Error(t("主窗口已关闭，请重试"));
+      tabID = main.Zotero_Tabs.addLibraryTab({ state });
+    }
+    const valid = () => current() && !this.stopped && !main.closed && main.Zotero_Tabs.selectedID === tabID;
+    if (!valid()) return;
+    const view = await main.ZoteroPane.waitForLibraryView(tabID);
+    if (!valid() || !view) return;
+    await this.registerLibraryView(main, view);
+    const native = this.windows.get(main)?.views.get(view)?.native;
+    if (valid() && !native?.closed && native?.pane === view) return { main, native, valid };
+  }
   async ensureMainWindow(win, current = () => true) {
     if (!current()) return null;
     if (this.stopped) throw new Error(t("启动器已停用"));
@@ -204,6 +269,7 @@ class Application {
   }
   async registerWindow(win) {
     if (this.stopped || !win || win.closed) return;
+    this.windowNumber(win);
     if (this.windows.has(win)) return this.windows.get(win).ready;
     const entry = { cleanups: [], views: new Map() }; this.windows.set(win, entry);
     entry.ready = (async () => {
@@ -212,6 +278,28 @@ class Application {
       if (main) {
         installSearchMenu(win, this, entry.cleanups);
         const tabs = win.Zotero_Tabs;
+        const transfer = tabs.tabHooks?.transfer;
+        if (typeof transfer?.library === "function") {
+          patch(transfer, "library", original => tab => {
+            const moved = original.call(transfer, tab);
+            const state = moved?.data?.state;
+            const native = entry.views.get(win.ZoteroPane.getLibraryView(tab.id))?.native;
+            const spec = native?.active && native.currentSpec;
+            if (!state || !spec || state.quickSearch !== (spec.rawText ?? spec.text)) return moved;
+            return { ...moved, data: { ...moved.data, state: libraryStateWithQuery(state, spec) } };
+          }, entry.cleanups);
+        }
+        if (typeof tabs.moveToWindow === "function") {
+          patch(tabs, "moveToWindow", original => async (id, target, ...args) => {
+            const from = tabs._tabs.find(tab => tab.id === id);
+            const nextID = await original.call(tabs, id, target, ...args);
+            const dest = nextID && !target.closed && target.Zotero_Tabs?._tabs.find(tab => tab.id === nextID);
+            // A move recreates the tab, even if the reader itself survived.
+            // Follow its identity, never an attachment that may have copies.
+            if (from && dest) this.tabHandles.set(dest, this.tabHandle(from));
+            return nextID;
+          }, entry.cleanups);
+        }
         patch(tabs, "showTabsMenu", original => (visible, button) => {
           if (visible === false) return original.call(tabs, visible, button);
           if (entry.launcher.isOpen && entry.launcher.switchMode === "tabs") entry.launcher.hide(); else entry.launcher.showSwitch("tabs");
@@ -227,6 +315,10 @@ class Application {
       }
       const show = (mode, advanced = false) => { if (entry.launcher.composing) return false; entry.launcher.show(mode, advanced); };
       entry.keys = installWindowKeys(win, this.prefs, { items: () => show("items"), advanced: () => show("items", true),
+        workspaces: this.mainWindowFor(win)?.Zotero_Tabs?.addLibraryTab && (() => {
+          if (entry.launcher.composing) return false;
+          entry.launcher.showWorkspaces();
+        }),
         tabs: () => entry.launcher.composing ? false : entry.launcher.showSwitch("tabs"), outline: () => entry.launcher.composing ? false : entry.launcher.showSwitch("outline"),
         directories: () => entry.launcher.composing ? false : entry.launcher.showSwitch("directories"), commands: () => entry.launcher.composing ? false : entry.launcher.showSwitch("commands") });
       const focus = () => { this.sync.schedule(); this.recordTabVisit(win); };
@@ -271,7 +363,14 @@ class Application {
       await state.tree.init();
       if (current() && pane.waitForLibraryTabState) {
         // An unavailable restored query must not take down library navigation.
-        try { await state.native.restoreSearch(); }
+        try {
+          const saved = win.Zotero_Tabs?._tabs.find(tab => tab.id === pane.tabID)?.data?.state;
+          if (saved?.qsQuery) {
+            const query = saved.qsQuery;
+            delete saved.qsQuery;
+            await state.native.applyQuery(query, current);
+          } else await state.native.restoreSearch();
+        }
         catch (error) { if (current()) this.logError(error); }
       }
     })();
@@ -390,7 +489,7 @@ class Application {
   }
   async saveSearch(spec, win) {
     if (spec.scope.type === "all") throw new Error(t("请先切换到单一文库再保存搜索"));
-    const dynamic = spec.filters?.some(filter => ["outline", "tabs"].includes(filter.type));
+    const dynamic = usesMissingPDF(spec.queryTree) || spec.filters?.some(filter => ["outline", "tabs"].includes(filter.type));
     const stored = dynamic && encodeSavedSpec(spec);
     const name = { value: (spec.rawText || spec.text).trim() || t("新建搜索") };
     if (!Services.prompt.prompt(win, t("保存搜索"), t("搜索名称"), name, null, {})) return false;
@@ -614,12 +713,12 @@ class Application {
   }
   recordTabVisit(win) {
     const tab = win.Zotero_Tabs?._tabs.find(tab => tab.id === win.Zotero_Tabs.selectedID);
-    if (!win.reader && (!tab || (win.Zotero_Tabs.isLibraryTab ? win.Zotero_Tabs.isLibraryTab(tab.id) : tab.id === "zotero-pane"))) return;
+    if (!win.reader && !tab) return;
     const visit = { time: Date.now(), order: ++this.visitSequence };
     if (win.reader) this.readerVisits.set(win, visit);
     else { if (!this.tabVisits.has(win)) this.tabVisits.set(win, new Map()); this.tabVisits.get(win).set(tab.id, visit); }
     const itemID = win.reader?.itemID || tab?.data?.itemID;
-    if (itemID) this.recentReads.set(itemID, visit);
+    if (itemID && (win.reader || tabKind(win, tab) === "reader")) this.recentReads.set(itemID, visit);
   }
   async recentRows(win, limit) {
     const libraries = this.search.libraries().map(lib => lib.libraryID);
@@ -643,31 +742,107 @@ class Application {
     const spec = this.makeSpec(null, { text: "" });
     return { results: await Promise.all(visible.map(item => this.search.result(item, spec))), itemIDs: [...tops.keys()], total: tops.size, warnings: [] };
   }
-  async tabRows(win, text = "", { literal = false } = {}) {
-    const words = literal ? [] : tokenize(text).map(normalize), rows = [];
-    for (const owner of Zotero.getMainWindows()) {
-      for (const tab of owner.Zotero_Tabs._tabs) {
-        if (owner.Zotero_Tabs.isLibraryTab ? owner.Zotero_Tabs.isLibraryTab(tab.id) : tab.id === "zotero-pane") continue;
-        let item, data;
-        if (tab.data?.itemID) { try { item = await topItem(tab.data.itemID); data = await this.search.getMetadata(item); } catch { /* Keep existing tabs searchable when their item is unavailable. */ } }
-        const visit = this.tabVisits.get(owner)?.get(tab.id);
-        const row = { kind: "tab", tabID: tab.id, win: owner, itemID: item?.id, libraryID: item?.libraryID, attachmentID: tab.data?.itemID, title: data?.title || tab.title || t("无题名"), citationKey: data?.citationKey || "",
-          authors: data?.creator || "", creatorDetails: data?.creatorDetails, year: data?.date || "", itemType: data?.itemType, itemIconType: data?.itemIconType, publicationTitle: data?.publicationTitle, publisher: data?.publisher,
-          current: owner === win && tab.id === owner.Zotero_Tabs.selectedID, recent: visit?.time || (tab.timeSelected || tab.timeUnselected || 0) * 1000, visitOrder: visit?.order || 0 };
-        if (literal ? switchMatches(`${row.title} ${row.authors} ${row.year} ${row.citationKey}`, text) : words.every(word => normalize(`${row.title} ${row.authors} ${row.year} ${row.citationKey}`).includes(word))) rows.push(row);
+  tabHandle(tab) {
+    if (!this.tabHandles.has(tab)) this.tabHandles.set(tab, {});
+    return this.tabHandles.get(tab);
+  }
+  resolveTab(row) {
+    if (!row.handle) {
+      const tab = !row.win.closed && row.win.Zotero_Tabs?._tabs.find(tab => tab.id === row.tabID);
+      if (tab) return { win: row.win, tab };
+    } else {
+      for (const win of Zotero.getMainWindows()) {
+        const tab = !win.closed && win.Zotero_Tabs?._tabs.find(tab => this.tabHandles.get(tab) === row.handle);
+        if (tab) return { win, tab };
       }
     }
-    for (const owner of Services.wm.getEnumerator("zotero:reader")) {
-      if (owner.closed || !owner.reader) continue;
+    throw new Error(t("标签页已关闭，请重新检索"));
+  }
+  windowNumber(win) {
+    if (!this.windowNumbers.has(win)) this.windowNumbers.set(win, ++this.windowSequence);
+    return this.windowNumbers.get(win);
+  }
+  windowContexts() { return windowContexts(this.mainWindows()); }
+  windowLabel(win) { return this.windowContexts().get(win)?.label || t("文库"); }
+  mainWindows() {
+    return Zotero.getMainWindows().filter(win => !win.closed && win.Zotero_Tabs?._tabs)
+      .sort((a, b) => this.windowNumber(a) - this.windowNumber(b));
+  }
+  async moveTab(row, target) {
+    const { win, tab } = this.resolveTab(row);
+    if (!this.mainWindows().includes(target) || target === win || !win.Zotero_Tabs.moveToWindow || tab.pinned) {
+      throw new Error(t("无法移动此标签页，请检查窗口和固定状态"));
+    }
+    const id = await win.Zotero_Tabs.moveToWindow(tab.id, target);
+    if (!id || target.closed) throw new Error(t("无法移动此标签页，请检查窗口和固定状态"));
+    target.Zotero_Tabs.select(id); target.focus();
+    return id;
+  }
+  async tabRows(win, text = "", { literal = false, includeLibrary = false, local = false, grouped = false } = {}) {
+    const words = literal ? [] : tokenize(text).map(normalize), rows = [];
+    const currentWindow = win?.reader ? win : this.mainWindowFor(win);
+    const owners = this.mainWindows();
+    const readers = [...Services.wm.getEnumerator("zotero:reader")].filter(owner => !owner.closed && owner.reader);
+    const contexts = includeLibrary && windowContexts([...owners, ...readers]);
+    const push = (row, owner) => {
+      row.windowNumber = this.windowNumber(owner);
+      if (contexts && contexts.size > 1 && !local) row.windowLabel = contexts.get(owner).label;
+      row.description = tabDescription(row);
+      const fields = [row.title, row.authors, row.year, row.citationKey, ...(includeLibrary ? [row.windowLabel, row.description] : [])].join(" ");
+      if (literal ? switchMatches(fields, text) : words.every(word => normalize(fields).includes(word))) rows.push(row);
+    };
+    for (const owner of owners) {
+      if (local && currentWindow !== owner) continue;
+      const tabs = owner.Zotero_Tabs;
+      for (const [tabIndex, tab] of [...tabs._tabs].entries()) {
+        if (owner.closed) break;
+        const kind = tabKind(owner, tab);
+        if (kind !== "reader" && !(includeLibrary && ["library", "note"].includes(kind))) continue;
+        const visit = this.tabVisits.get(owner)?.get(tab.id);
+        const base = { kind: "tab", tabID: tab.id, handle: this.tabHandle(tab), win: owner, tabKind: kind, tabIndex, pinned: !!tab.pinned,
+          current: owner === currentWindow && tab.id === tabs.selectedID, recent: visit?.time || Math.max(tab.timeSelected || 0, tab.timeUnselected || 0) * 1000, visitOrder: visit?.order || 0 };
+        if (kind === "library") {
+          const context = contexts.get(owner), home = tab === context.home;
+          const { kind: type, ...info } = home ? context.info : libraryInfo(owner, tab);
+          push({ ...base, ...info, tabKind: type, home }, owner);
+          continue;
+        }
+        if (kind === "note") {
+          let note;
+          try { [note] = await loadedItems([tab.data.itemID], ["note"]); } catch { /* A deleted note tab is still selectable. */ }
+          push({ ...base, itemID: note?.id, libraryID: note?.libraryID, itemType: "note",
+            title: note?.getNoteTitle?.() || tab.title || t("笔记") }, owner);
+          continue;
+        }
+        let item, data;
+        if (tab.data?.itemID) { try { item = await topItem(tab.data.itemID); data = await this.search.getMetadata(item); } catch { /* Keep existing tabs searchable when their item is unavailable. */ } }
+        const row = { ...base, itemID: item?.id, libraryID: item?.libraryID, attachmentID: tab.data?.itemID, title: data?.title || tab.title || t("无题名"), citationKey: data?.citationKey || "",
+          authors: data?.creator || "", creatorDetails: data?.creatorDetails, year: data?.date || "", itemType: data?.itemType, itemIconType: data?.itemIconType, publicationTitle: data?.publicationTitle, publisher: data?.publisher,
+        };
+        if (includeLibrary && row.attachmentID) {
+          try {
+            const attachment = await Zotero.Items.getAsync(row.attachmentID);
+            row.format = attachment?.attachmentReaderType?.toUpperCase();
+            if (row.format === "PDF") row.pageIndex = await initialPDFPage(row, row.attachmentID);
+          } catch { /* The reader tab is still selectable when the attachment has gone away. */ }
+        }
+        if (!owner.closed) push(row, owner);
+      }
+    }
+    for (const owner of readers) {
+      if (owner.closed || !owner.reader || local && currentWindow !== owner) continue;
       const reader = owner.reader;
       let item, data;
       try { item = await topItem(reader.itemID); data = await this.search.getMetadata(item); } catch { /* Keep existing readers searchable when their item is unavailable. */ }
       const visit = this.readerVisits.get(owner);
       const row = { kind: "reader", reader, win: owner, itemID: item?.id, libraryID: item?.libraryID, attachmentID: reader.itemID, title: data?.title || t("无题名"), citationKey: data?.citationKey || "", authors: data?.creator || "", creatorDetails: data?.creatorDetails, year: data?.date || "", itemType: data?.itemType, itemIconType: data?.itemIconType, publicationTitle: data?.publicationTitle, publisher: data?.publisher,
         current: owner === win, recent: visit?.time || 0, visitOrder: visit?.order || 0 };
-      if (literal ? switchMatches(`${row.title} ${row.authors} ${row.year} ${row.citationKey}`, text) : words.every(word => normalize(`${row.title} ${row.authors} ${row.year} ${row.citationKey}`).includes(word))) rows.push(row);
+      if (includeLibrary && reader._type === "pdf") { row.format = "PDF"; row.pageIndex = await initialPDFPage(row, reader.itemID); }
+      push(row, owner);
     }
-    return rows.sort((a, b) => Number(a.current) - Number(b.current) || b.recent - a.recent || b.visitOrder - a.visitOrder);
+    // The sole pinned library is a heading, even if a previous window
+    // arrangement used the cross-window recent list.
+    return orderTabs(rows, grouped || !!contexts && (contexts.size === 1 || local));
   }
   async openTab(row) {
     if (row.kind === "reader") {
@@ -676,14 +851,22 @@ class Application {
       if (row.win.closed || row.win.reader !== row.reader) throw new Error(t("阅读器已关闭，请重新检索"));
       return true;
     }
-    if (row.win.closed || !row.win.Zotero_Tabs._tabs.some(tab => tab.id === row.tabID)) throw new Error(t("标签页已关闭，请重新检索"));
-    row.win.focus(); row.win.Zotero_Tabs.select(row.tabID); return true;
+    const { win, tab } = this.resolveTab(row);
+    win.focus(); win.Zotero_Tabs.select(tab.id); return true;
   }
   async openPDFWindow(row) {
     const pdf = row.attachmentID ? { attachmentID: row.attachmentID } : await localPDF(row.itemID);
     const attachment = pdf.attachmentID && await Zotero.Items.getAsync(pdf.attachmentID);
     if (!attachment?.isPDFAttachment() || !await attachment.getFilePathAsync()) throw new Error(t("当前标签页没有本机 PDF"));
-    const reader = await Zotero.Reader.open(attachment.id, { pageIndex: await initialPDFPage(row, attachment.id) }, { openInWindow: true, allowDuplicate: true });
+    if (row.kind === "tab" && row.handle) {
+      const { win, tab } = this.resolveTab(row);
+      row = { ...row, win, tabID: tab.id };
+    }
+    const location = { pageIndex: await initialPDFPage(row, attachment.id) };
+    // 11's openInWindow reuses an existing reader even with allowDuplicate.
+    const reader = Zotero.Reader._openInNewWindow && Zotero.openMainWindow
+      ? await Zotero.Reader._openInNewWindow(attachment, { location })
+      : await Zotero.Reader.open(attachment.id, location, { openInWindow: true, allowDuplicate: true });
     await reader?._initPromise; await reader?.focus(); return !!reader;
   }
   async openItemURL(row) {
@@ -717,6 +900,32 @@ class Application {
     pane.itemsView.focus(); await this.revealLocations(win, valid.map(entry => entry.item.id), current);
     if (!current()) return cancelled;
     return { count: rows.length - failed.length, failed };
+  }
+  async openChild(target, owner, current) {
+    const item = await Zotero.Items.getAsync(target.id);
+    if (!current()) return false;
+    if (!item || item.deleted || item.key !== target.key || item.libraryID !== target.libraryID || item.parentID !== target.parentID
+      || !(target.level === "note" ? item.isNote() : item.isAnnotation())) throw new Error(t("匹配项已变更，请重新检索"));
+    const win = this.mainWindowFor(owner) || await this.ensureMainWindow(owner, current);
+    if (!current()) return false;
+    const parent = item.parentID && await Zotero.Items.getAsync(item.parentID);
+    if (item.parentID) {
+      const top = parent?.parentID && await Zotero.Items.getAsync(parent.parentID);
+      if (!current()) return false;
+      if (!parent || parent.deleted || parent.parentID && (!top || top.deleted)) throw new Error(t("匹配项已变更，请重新检索"));
+    }
+    if (target.level === "note") {
+      if (Zotero.Notes?.open) await Zotero.Notes.open(item.id, null, { window: win });
+      else await win.ZoteroPane.openNoteWindow(item.id);
+    } else {
+      if (!parent?.attachmentReaderType) throw new Error(t("匹配项已变更，请重新检索"));
+      const location = { annotationID: item.key };
+      if (target.pageIndex != null) location.pageIndex = target.pageIndex;
+      const reader = await Zotero.Reader.open(item.parentID, location, { window: win });
+      await reader?._initPromise;
+      await reader?.focus();
+    }
+    return true;
   }
   async openItem(row, { locate = false, location, current = () => true, owner } = {}) {
     owner = row.win || owner;
@@ -797,9 +1006,10 @@ class Application {
       }
       if (this.paneID) Zotero.PreferencePanes.unregister(this.paneID);
       for (const win of [...this.windows.keys()]) await this.unregisterWindow(win, true);
-      this.search.destroy(); this.locations.destroy(); this.directoryCounts.destroy(); await this.outline.destroy(); await this.layout.destroy(); await this.config?.destroy();
+      await this.search.destroy(); this.locations.destroy(); this.directoryCounts.destroy(); await this.outline.destroy(); await this.layout.destroy(); await this.config?.destroy();
       this.savedQueries?.destroy();
       this.commands?.destroy();
+      await this.workspaces?.writing;
     })();
     return this.stopPromise;
   }

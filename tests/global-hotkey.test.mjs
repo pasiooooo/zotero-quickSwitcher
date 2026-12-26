@@ -381,6 +381,8 @@ test("Windows global search prepares a captionless resizable hidden window, acqu
   assert.equal(options[0][1], "chrome://quickswitcher/content/global.xhtml"); assert.equal(options[0][2], 7);
   assert.deepEqual(events, ["position", "show", "raise", "focus"]);
   const launcher = app.launcherFor(created[0]);
+  launcher.onRequestWindowFocus();
+  assert.deepEqual(events.slice(-2), ["restore", "raise"]);
   launcher.onHide(); assert.equal(created[0].closed, false); assert.equal(created[0].native.visibility, false);
   events.length = 0;
   const nextApp = { name: "powerpnt.exe", path: "C:\\Office\\powerpnt.exe" };

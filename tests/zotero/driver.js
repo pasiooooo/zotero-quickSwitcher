@@ -8,6 +8,18 @@ function onLibraryViewLoad() {}
 function onLibraryViewUnload() {}
 function startup() { run().catch(error => dump(String(error) + "\n")); }
 
+async function captureLauncher(launcher, name) {
+  const { win, dialog } = launcher;
+  const rect = dialog.getBoundingClientRect();
+  if (rect.width < 100 || rect.height < 50 || rect.left < -1 || rect.right > win.innerWidth + 1 ||
+    rect.top < -1 || rect.bottom > win.innerHeight + 1) throw new Error("Launcher outside window: " + name);
+  const canvas = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+  canvas.width = Math.ceil(rect.width); canvas.height = Math.ceil(rect.height);
+  canvas.getContext("2d").drawWindow(win, rect.x, rect.y, canvas.width, canvas.height, "white");
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  await IOUtils.write(PathUtils.join(QA.base, name + ".png"), new Uint8Array(await blob.arrayBuffer()));
+}
+
 async function run() {
   const report = { client: Zotero.version, build: Services.appinfo.appBuildID,
     xpi: QA.version || "stock", upgradedFrom: QA.previous, sha256: QA.sha256, cases: [], errors: [] };
@@ -214,6 +226,354 @@ async function run() {
       await search(first, "");
       await verify(first, T, [removed], "clear trash search");
       await stage("unfiled");
+      await stage("native and launcher syntax");
+      const qs = app.launcherFor(win);
+      const queryIDs = async (text, expected) => {
+        report.query = { text };
+        qs.show("items", false, null, false);
+        qs.input.value = text;
+        qs.input.setSelectionRange(text.length, text.length);
+        qs.schedule(0);
+        await until(() => qs.ready, "parse " + text);
+        const spec = qs.spec();
+        const actual = qs.itemIDs.slice().sort().join();
+        report.query = { text, actual, spec };
+        check(actual === expected.map(x => x.id).sort().join(), "launcher IDs " + text);
+        qs.hide();
+        return spec;
+      };
+      const live = [alpha, beta, gamma, delta];
+      const editQuery = (value, at = value.length, inputType = "insertText") => {
+        qs.input.value = value; qs.input.setSelectionRange(at, at);
+        qs.input.dispatchEvent(new win.InputEvent("input", { bubbles: true, inputType, data: value[at - 1] }));
+      };
+      const pressQuery = (key, extra = {}) => !qs.input.dispatchEvent(
+        new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...extra }));
+      const typeQuery = text => {
+        for (const key of text) {
+          if (pressQuery(key, { shiftKey: "()".includes(key) })) continue;
+          const event = { bubbles: true, cancelable: true, inputType: "insertText", data: key };
+          if (!qs.input.dispatchEvent(new win.InputEvent("beforeinput", event))) continue;
+          qs.input.setRangeText(key, qs.input.selectionStart, qs.input.selectionEnd, "end");
+          qs.input.dispatchEvent(new win.InputEvent("input", event));
+        }
+      };
+      qs.show("items", false, null, false);
+      const initialRect = qs.dialog.getBoundingClientRect();
+      const stableWidth = label => {
+        const rect = qs.dialog.getBoundingClientRect();
+        check(Math.abs(rect.width - initialRect.width) < .1 && Math.abs(rect.left - initialRect.left) < .1 &&
+          qs.dialog.scrollWidth <= qs.dialog.clientWidth + 1, "same panel width and left edge " + label);
+      };
+      check(Math.abs(initialRect.width - Math.max(360, win.innerWidth * app.prefs.get("width") / 100)) < 1, "panel follows preference before results");
+      editQuery("@");
+      await until(() => qs.ready && qs.mode === "authors", "paired author chooser");
+      stableWidth("authors");
+      check(qs.input.value === "@()" && qs.input.selectionStart === 2, "paired author edits the value");
+      const { firstName, lastName } = alpha.getCreators()[0];
+      const phrase = '@("' + firstName + ' ' + lastName;
+      editQuery(phrase + ")", phrase.length);
+      check(!pressQuery(" ") && pressQuery("Tab") && qs.input.value === phrase + '") ' &&
+        qs.input.selectionEnd === phrase.length + 3, "Tab closes a quoted Quick Switcher value");
+      editQuery(qs.input.value + "Alpha");
+      await until(() => qs.ready && qs.mode === "items", "suffix after quoted author");
+      check(qs.itemIDs.length === 1 && qs.itemIDs[0] === alpha.id, "free words stay outside a committed quote");
+      editQuery("@");
+      await until(() => qs.ready && qs.mode === "authors", "next paired author chooser");
+      editQuery("@(Soto)", 6);
+      check(pressQuery(" ") && qs.input.value === "@(Soto) ", "space exits a paired author before the scheduled refresh");
+      await until(() => qs.ready && qs.mode === "items", "space leaves marker");
+      check(qs.itemIDs.length === live.length && qs.input.selectionEnd === 8 && !qs.suggestion, "paired author preserved");
+      editQuery("#(target)", 8, "insertFromPaste");
+      check(pressQuery(" ") && qs.input.value === "#(target) ", "space exits pasted condition");
+      await until(() => qs.ready && qs.mode === "items", "pasted tag submitted");
+      check(qs.itemIDs.join() === String(alpha.id), "pasted tag retains correct IDs");
+      const partial = firstName + " " + lastName.slice(0, 2);
+      const inputKey = key => {
+        const printable = key === "(" || key === ")";
+        input.sendSingleKey({ key, code: printable ? key === "(" ? "Digit9" : "Digit0" : key,
+          location: 0, printable, shiftKey: printable }, win);
+      };
+      const visiblePair = async prefix => {
+        await until(() => qs.scopeText.textContent === prefix + "()" &&
+          qs.scopeText.querySelectorAll(".qs-manual-boundary").length === 2, "paint both delimiters for " + prefix);
+        const marks = [...qs.scopeText.querySelectorAll(".qs-manual-boundary")];
+        check(marks.map(m => m.textContent).join("") === "()" && marks.every(m =>
+          m.getBoundingClientRect().width > 0 && !["transparent", "rgba(0, 0, 0, 0)"].includes(win.getComputedStyle(m).color)),
+        "both parentheses visible after one keystroke " + prefix);
+        check(qs.input.value === prefix + "()" && qs.input.selectionStart === prefix.length + 1 &&
+          qs.input.selectionStart === qs.input.selectionEnd, "single pair with caret inside " + prefix);
+      };
+      win.focus(); qs.input.focus();
+      editQuery("", 0, "insertFromPaste");
+      inputKey("(");
+      await visiblePair("");
+      inputKey("Backspace");
+      check(!qs.input.value, "Backspace removes one empty pair");
+      inputKey("("); inputKey("("); typeQuery("Alpha OR Beta"); inputKey(")"); inputKey(")");
+      check(qs.input.value === "((Alpha OR Beta))" && qs.input.selectionEnd === qs.input.value.length,
+        "typed closers step over the correct nested pairs");
+      for (const pasted of ["@", "#", ":"]) {
+        editQuery(pasted, pasted.length, "insertFromPaste");
+        inputKey("("); await visiblePair(pasted);
+        inputKey(")");
+        check(qs.input.value === pasted + "()" && qs.input.selectionEnd === 3, "closing an empty pasted guide " + pasted);
+      }
+      for (const prefix of ["by:", "@"]) {
+        editQuery("", 0, "insertFromPaste");
+        typeQuery(prefix);
+        inputKey("(");
+        await visiblePair(prefix);
+        typeQuery(firstName + " ");
+        await until(() => qs.ready && qs.mode === "authors", "held author after space " + prefix);
+        check(qs.input.value === prefix + "(" + firstName + " )" && qs.hint.textContent.includes("Tab") &&
+          !qs.query().filters.some(f => f.type === "year"), "space stays in author " + prefix);
+        typeQuery(lastName.slice(0, 2));
+        await until(() => qs.ready && qs.mode === "authors" && qs.rows.length, "partial author " + prefix);
+        stableWidth("multi-word " + prefix);
+        check(qs.query().activeFilter.value === partial && !qs.query().activeFilter.quoted &&
+          qs.scopeText.textContent === qs.input.value && !qs.input.style.textIndent.includes("NaN"), "unquoted author span " + prefix);
+        if (prefix === "by:") await captureLauncher(qs, "held-author");
+        const text = prefix + "(" + partial + ") ";
+        inputKey("ArrowRight");
+        await until(() => qs.ready && qs.mode === "items", "exit author with Right " + prefix);
+        check(qs.input.value === text.trimEnd() && qs.input.selectionEnd === text.length - 1 && qs.itemIDs.length === live.length,
+          "Right exits without modifying the author " + prefix);
+        inputKey("ArrowLeft");
+        await until(() => qs.ready && qs.mode === "authors", "return to author with Left " + prefix);
+        check(qs.input.value === text.trimEnd() && qs.input.selectionEnd === text.length - 2 && qs.hint.textContent.includes("→"),
+          "Left restores the active author and its hint " + prefix);
+        typeQuery(") ");
+        check(qs.input.value === text && qs.input.selectionEnd === text.length, "one separator on exit " + prefix);
+        typeQuery("Alpha");
+        await until(() => qs.ready && qs.mode === "items", "keyword after held author " + prefix);
+        check(qs.itemIDs.join() === String(alpha.id), "keyword independent from held author " + prefix);
+        stableWidth("search results " + prefix);
+      }
+      qs.togglePreview(true); stableWidth("open preview");
+      qs.togglePreview(false); stableWidth("closed preview");
+      editQuery("by:(", 4);
+      check(pressQuery("Tab") && !qs.input.value, "Tab cancels an empty named group");
+      for (const [prefix, key] of [["by:", "Enter"], ["by:", "Tab"], ["@", "Tab"], ["author:", "Tab"]]) {
+        editQuery("", 0, "insertFromPaste");
+        typeQuery(prefix + "(" + partial);
+        await until(() => qs.ready && qs.mode === "authors" && qs.rows.length, "grouped author candidate " + prefix);
+        const buttons = qs.completions.querySelectorAll("button");
+        check(!qs.completions.hidden && buttons.length === 1 && buttons[0].textContent === firstName + " " + lastName,
+          "top author offered alongside the panel " + prefix);
+        const field = qs.query().activeFilter, name = JSON.stringify(firstName + " " + lastName);
+        const expected = prefix + (field.native && !field.keepGroup ? name : "(" + name + ")") + " ";
+        inputKey(key);
+        await until(() => qs.ready && qs.mode === "items", "commit grouped author " + prefix + key);
+        check(qs.itemIDs.length === live.length && qs.input.value === expected && qs.input.selectionEnd === expected.length &&
+          !qs.suggestion && qs.completions.hidden, key + " selects the full grouped author " + prefix);
+      }
+      qs.hide();
+      await queryIDs("by:(" + partial + ") :(2019)", live);
+      await queryIDs('by:("' + partial + '")', []);
+      await queryIDs("by:(" + partial + ") tag:(tar)", [alpha]);
+      await queryIDs("by:(" + partial + ") year:(2018-2020) Beta", [beta]);
+      await queryIDs("@(Soto) :(2019)", live);
+      await queryIDs(":(2018-2020)", live);
+      await queryIDs(":(>=2019)", live);
+      await queryIDs(":(>=2020)", []);
+      await queryIDs(":(2019-2019)", live);
+      await queryIDs(":(<2019)", []);
+      await queryIDs(":(<=2019)", live);
+      await queryIDs(":(>2019)", []);
+      await queryIDs("NOT :(2018-2020)", []);
+      await queryIDs("has:!pdf", live);
+      await queryIDs("NOT has:pdf", live);
+      await queryIDs("empty:DOI", live);
+      const added = alpha.dateAdded.slice(0, 7);
+      await queryIDs("added:" + added, live);
+      await queryIDs("added:2001-04", []);
+      await queryIDs("notes:>=1", []);
+      await queryIDs("notes:<=0", live);
+      await queryIDs("has:!annotation", live);
+      if (QA.modern) {
+        await queryIDs('by:"' + partial + '"', live);
+        await queryIDs("title:(Alpha fi) by:(" + partial + ")", [alpha]);
+        await queryIDs("标题:(Alpha fi) by:(" + partial + ")", [alpha]);
+        await queryIDs("title:(Beta fi) or tag:(tar)", [alpha, beta]);
+        await queryIDs("by:(" + partial + ") title:Delta", [delta]);
+        await queryIDs("title:(Beta fi) by:Soto year:2019", [beta]);
+        await queryIDs("by:(" + partial + ") title:(Gamma nest) :(2019)", [gamma]);
+        for (const [text, expected] of [["by:Soto year:2018-2020", live], ["tag:target", [alpha]],
+          ["number of tags between 1 and 2", [alpha]], ["by:Soto Alpha", [alpha]], ["by:Soto and (tag:target or title:Delta)", [alpha, delta]]]) {
+          const spec = await queryIDs(text, expected);
+          const nativeQuery = Zotero.SearchQuery.getSearch(text, { libraryID: lib, mode: Zotero.Prefs.getForWindow(win, "search.quicksearch-mode") });
+          check((await nativeQuery.search()).sort().join() === (await app.search.buildSearch(spec).search()).sort().join(), "native parity " + text);
+        }
+        await queryIDs('/("A") by:Soto year:2018-2020 #(target)', [alpha]);
+        await queryIDs("(title:Beta OR #(target)) AND :(>=2019)", [alpha, beta]);
+        await queryIDs("title:Beta or #(target)", [alpha, beta]);
+        await queryIDs("#(target) or title:Beta", [alpha, beta]);
+        await queryIDs("tag:target OR title:Delta", [alpha, delta]);
+        await queryIDs("year:2018 or 2019 #(target)", [alpha]);
+        await queryIDs("by:Soto and (#(target) or title:Delta)", [alpha, delta]);
+        await queryIDs("title:Delta or has:pdf", [delta]);
+        await queryIDs("by:Soto NOT title:Delta #(target)", [alpha]);
+        const creator = alpha.getCreators()[0];
+        const authorClause = 'by:"' + creator.firstName + ' ' + creator.lastName + '"';
+        qs.show("items", false, null, false);
+        for (const [text, mode] of [["by:", "authors"], ["year:20", "years"], ["journal:", "venues"],
+          ["in:", "venues"], ["publisher:", "venues"], ["folder:", "directories"], ["type:jo", "types"], ["tag:tar", "tags"]]) {
+          editQuery(text);
+          await until(() => qs.ready && qs.mode === mode, "dedicated picker " + text);
+          const count = qs.completions.querySelectorAll("button").length;
+          const typed = !text.endsWith(":");
+          check((mode === "venues" || qs.rows.length > 0) && (typed
+            ? !qs.completions.hidden && count > 0 && count <= 3 && qs.suggestion.filter.type === qs.query().activeFilter.type
+            : qs.completions.hidden && !qs.suggestion), "picker and matching Tab suggestions " + text);
+        }
+        editQuery("by:Sot");
+        await until(() => qs.ready && qs.mode === "authors" && qs.rows.length, "by creator list");
+        check(qs.list.querySelector(".qs-author-result") && qs.rows[0].title.includes(creator.lastName), "by uses the author panel");
+        await captureLauncher(qs, "field-author");
+        pressQuery("Enter");
+        await until(() => qs.ready && qs.mode === "items", "confirm creator");
+        check(qs.input.value === authorClause + " " && qs.itemIDs.length === live.length && !qs.suggestion,
+          "Enter preserves native creator and exits picker");
+        for (const waitForPanel of [false, true]) {
+          editQuery("by:Sot");
+          if (waitForPanel) await until(() => qs.ready && qs.suggestion, "native author Tab suggestion");
+          check(pressQuery("Tab"), "intercept Tab on native author " + waitForPanel);
+          await until(() => qs.ready && qs.mode === "items", "complete native author " + waitForPanel);
+          check(qs.input.value === authorClause + " " && qs.completions.hidden && qs.itemIDs.length === live.length,
+            "Tab respects native fields even before the first paint " + waitForPanel);
+        }
+        editQuery("by:Sot");
+        await until(() => qs.ready && qs.suggestion, "space while author suggestion is visible");
+        check(pressQuery(" ") && qs.input.value === "by:Sot " && qs.input.selectionEnd === 7, "space keeps partial author");
+        await until(() => qs.ready && qs.mode === "items", "exit native field via space");
+        check(qs.completions.hidden && qs.itemIDs.length === live.length, "exit does not reopen completions");
+        editQuery("by:UnlistedQx");
+        check(pressQuery("Tab"), "early Tab without a matching author");
+        await until(() => qs.ready && qs.mode === "items", "no-match Tab exits");
+        check(qs.input.value === "by:UnlistedQx " && !qs.suggestion && !qs.itemIDs.length, "Tab keeps an unmatched author");
+        editQuery('by:"Ada');
+        check(!pressQuery(" ") && !pressQuery("Tab", { isComposing: true }), "spaces inside quotes and IME Tab are not intercepted");
+        check(pressQuery("Tab") && qs.input.value === 'by:"Ada" ', "Tab closes quoted field");
+        editQuery("by:");
+        check(pressQuery("Tab") && !qs.input.value, "Tab removes empty field");
+        for (const term of ["jdisaji", "Alpha"]) {
+          editQuery(authorClause + " " + term);
+          await until(() => qs.ready && qs.mode === "items", "free suffix " + term);
+          check(qs.itemIDs.length === Number(term === "Alpha") && qs.filterSummary.hidden && !qs.filterSummary.childElementCount
+            && qs.scopeText.querySelectorAll('[data-qs-input-scope="native"]').length === 1
+            && qs.scopeText.textContent === qs.input.value && !qs.expressionTools.hidden, "one field and literal free suffix " + term);
+        }
+        await captureLauncher(qs, "field-free-suffix");
+        qs.summaryButton.click();
+        check(!qs.filterSummary.hidden && qs.filterSummary.childElementCount && qs.expression,
+          "full expression still available on demand");
+        qs.summaryButton.click();
+        check(qs.filterSummary.hidden && !qs.filterSummary.childElementCount, "collapse clears expression nodes");
+        qs.hide();
+        await queryIDs(authorClause + ' title:"Beta field" :(2018-2020)', [beta]);
+        await queryIDs("by:Soto added:" + added + " #(target)", [alpha]);
+        await queryIDs('type:"journal article" #(target)', [alpha]);
+        await queryIDs('by:Soto has:!pdf #(target)', [alpha]);
+        await queryIDs('number of tags between 1 and 2 @(Soto)', [alpha]);
+        const mixed = authorClause + ' #(target) :(>=2019)';
+        qs.show("items", false, null, false);
+        qs.input.value = mixed; qs.input.setSelectionRange(mixed.length, mixed.length); qs.schedule(0);
+        await until(() => qs.ready, "mixed query ready for editing");
+        check(qs.scopeText.querySelector('[data-qs-input-scope="native"]')?.textContent === authorClause, "native scope highlighting");
+        check(qs.scopeText.querySelectorAll(".qs-virtual-boundary").length === 4 && !qs.scopeText.querySelector(".qs-manual-boundary")
+          && qs.scopeText.textContent === mixed, "filter delimiters are visual spacing, original query stays lossless");
+        qs.removeFilter(qs.query().filters.find(f => f.type === "tag"));
+        await until(() => qs.ready && qs.itemIDs.length === 4, "remove mixed tag");
+        check(qs.input.value.includes(authorClause) && !qs.input.value.includes("#"), "deleting tag preserves native field");
+        qs.hide();
+        for (const [partial, value] of [["yea", "year:"], ["type:bo", "type:book"], ["tag:tar", "tag:target"], ["by:Sot", 'by:"Ada Soto"']]) {
+          qs.show("items", false, null, false);
+          qs.input.value = partial;
+          qs.input.setSelectionRange(partial.length, partial.length);
+          qs.schedule(0);
+          await until(() => qs.suggestion, "completions for " + partial);
+          report.suggestions = qs.suggestion;
+          check(!qs.completions.hidden && qs.completions.getBoundingClientRect().height > 0, "visible suggestions " + partial);
+          if (partial === "by:Sot") await captureLauncher(qs, "complete");
+          qs.input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+          check(qs.input.value.trim() === value, "complete " + partial);
+          if (value.startsWith("by:")) {
+            await until(() => qs.ready, "completed author search");
+            check(qs.itemIDs.length === live.length, "quoted two-field creator");
+          }
+          qs.hide();
+        }
+        delete report.suggestions;
+      }
+      await stage("one-way author matching and picker suggestions");
+      const names = ["Andrew", "Drew", "Madrid", "Duan Ming", "端明", "段明", "段铭", "段宁", "段琴", "段瑶"];
+      const people = new Map(), surnames = names.filter(name => name.startsWith("段"));
+      for (const name of names) {
+        const record = new Zotero.Item("journalArticle");
+        record.setField("title", "Spelling " + name);
+        const suffix = String(people.size);
+        record.setField("date", "199" + suffix);
+        record.setField("publicationTitle", "PickerJournal " + suffix);
+        record.addTag("PickerTag " + suffix);
+        record.setCreators([{ name, creatorType: "author" }]);
+        await record.saveTx({ skipSelect: true });
+        people.set(name, record);
+      }
+      const peopleIDs = names => names.map(name => people.get(name));
+      await queryIDs("@(段)", peopleIDs(surnames));
+      await queryIDs("by:(段?)", peopleIDs(surnames));
+      await queryIDs('@("段明")', peopleIDs(["段明"]));
+      for (const spelling of ["duanming", "drmk"]) await queryIDs("@(" + spelling + ")", peopleIDs(["Duan Ming", "端明", "段明", "段铭"]));
+      for (const prefix of QA.modern ? ["@", "by:", "author:"] : ["@"]) {
+        qs.show("items", false, null, false);
+        editQuery("", 0, "insertFromPaste");
+        typeQuery(prefix + "段");
+        await until(() => qs.ready && qs.mode === "authors" && qs.suggestion, "Han picker " + prefix);
+        const buttons = [...qs.completions.querySelectorAll("button")];
+        check(buttons.length === 3 && qs.rows.length === surnames.length &&
+          qs.rows.every(row => surnames.includes(row.title) && row.records.length === 1 && row.records[0].lastName.includes("段")) &&
+          buttons.every((button, i) => button.textContent === qs.rows[i].title), "three literal suggestions and complete author list " + prefix);
+        stableWidth("Han suggestions " + prefix);
+        if (prefix === "@") await captureLauncher(qs, "author-spelling");
+        check(pressQuery("ArrowRight", { altKey: true }) && buttons[1].getAttribute("aria-pressed") === "true" && qs.selected === 1, "choose the second author " + prefix);
+        const selected = buttons[1].textContent;
+        inputKey("Tab");
+        await until(() => qs.ready && qs.mode === "items", "bound Han search " + prefix);
+        check(qs.itemIDs.join() === String(people.get(selected).id) && qs.input.value.includes(selected) && !qs.suggestion, "Tab selects only the intended spelling " + prefix);
+        qs.hide();
+      }
+      qs.show("items", false, null, false);
+      typeQuery("@段明");
+      await until(() => qs.ready && qs.suggestion, "homophone candidate");
+      qs.completions.querySelector("button").click();
+      await until(() => qs.ready && qs.mode === "items", "click spelling");
+      check(qs.itemIDs.join() === String(people.get("段明").id), "click keeps the written identity across a phonetic group");
+      qs.hide();
+      const book = new Zotero.Item("book");
+      book.setField("title", "PickerBook");
+      book.setField("publisher", "PickerPress");
+      await book.saveTx({ skipSelect: true });
+      const panels = [["#Picker", "tags"], [":199", "years"], ["!PickerJ", "venues"], ["%boo", "types", [book]], ["/A", "directories", [alpha, delta]]];
+      if (QA.modern) panels.push(["tag:Picker", "tags"], ["year:199", "years"], ["journal:PickerJ", "venues"],
+        ["publisher:PickerP", "venues", [book]], ["type:boo", "types", [book]], ["folder:A", "directories", [alpha, delta]]);
+      for (const [text, mode, expected] of panels) {
+        qs.show("items", false, null, false);
+        typeQuery(text);
+        await until(() => qs.ready && qs.mode === mode, "Tab panel " + text);
+        const choices = qs.suggestion?.choices;
+        const bounded = mode === "directories" ? choices?.[0]?.label === "A" && choices.length <= 3 :
+          expected ? choices?.length === 1 : choices?.length === 3 && qs.rows.length === people.size;
+        check(bounded, "bounded suggestions " + text + " " + choices?.map(choice => choice.label).join(","));
+        const ids = (expected || [people.get(names[Number(choices[0].label.slice(-1))])]).map(record => record.id).sort().join();
+        inputKey("Tab");
+        await until(() => qs.ready && qs.mode === "items", "Tab field " + text);
+        check(qs.itemIDs.slice().sort().join() === ids && !qs.suggestion && qs.input.value.endsWith(" "), "Tab resolves panel identity " + text);
+        qs.hide();
+      }
+      await book.eraseTx();
+      for (const record of people.values()) await record.eraseTx();
+      delete report.query;
       const solo = await item("Epsilon solo", null), U = "U" + lib;
       await click(first, U);
       await verify(first, U, [solo], "unfiled");
@@ -264,6 +624,26 @@ async function run() {
         await verify(first, A, [alpha], "switch from plain to structured");
         await search(first, "");
         await verify(first, A, [alpha, delta], "clear structured query");
+        await stage("keep shorthand in Zotero's advanced search");
+        for (const text of ["@Soto Alpha", "#(target)", ":(2019) Alpha", "by:Soto #(target) :(>=2019)", ":(2018-2020) Alpha"]) {
+          await search(first, text);
+          await verify(first, A, [alpha], "original " + text);
+          for (const newWindow of [false, true]) {
+            const mode = Zotero.Prefs.getForWindow(win, "search.quicksearch-mode");
+            const target = newWindow ? await first.openAdvancedSearchInNewWindow(text, mode) : win;
+            if (!newWindow) await first.openAdvancedSearchInNewTab(text, mode);
+            const view = await until(() => {
+              const v = target.ZoteroPane?.libraryView;
+              return v && v !== first && app.windows.get(target)?.views.has(v) && v;
+            }, "destination view");
+            await app.windows.get(target).views.get(view).ready;
+            await verify(view, A, [alpha], "advanced " + (newWindow ? "window " : "tab ") + text);
+            check(box(first).value === text && matches(first, A, [alpha]), "original unchanged " + text);
+            if (newWindow) target.close(); else tabs.close(view.tabID);
+            await until(() => pane.libraryView === first && !app.windows.get(target)?.views.has(view), "return to original");
+          }
+        }
+        await search(first, "");
       }
       const advanced = new Zotero.Search();
       advanced.libraryID = lib;
@@ -292,6 +672,9 @@ async function run() {
       const feed = new Zotero.Feed();
       feed.name = "Isolated feed"; feed.url = "http://127.0.0.1:1/qs-test";
       await feed.saveTx();
+      // Never refresh the synthetic RSS URL, even when the stock client's
+      // initial update timer fires after a long reader scenario.
+      await Zotero.DB.queryAsync("UPDATE feeds SET refreshInterval=NULL WHERE libraryID=?", [feed.libraryID]);
       const article = new Zotero.FeedItem("journalArticle");
       article.guid = "local-article"; article.libraryID = feed.libraryID;
       article.setField("title", "Bulletin");
@@ -365,6 +748,75 @@ async function run() {
         }
       } finally { app.clipboard.writeReferences = write; }
       if (QA.modern) {
+        await stage("send results to target");
+        const readyLauncher = async text => {
+          launcher.show("items", false, null, false); launcher.input.value = text;
+          launcher.input.setSelectionRange(text.length, text.length);
+          launcher.schedule(0);
+          await until(() => launcher.ready && !launcher.applyingResults, "input " + text);
+        };
+        const dispatchAll = async options => {
+          launcher.showAll.dispatchEvent(new win.MouseEvent("click", { ...options, view: win, bubbles: true }));
+          await until(() => !launcher.applyingResults, "finish dispatch", 18000);
+          check(!launcher.isOpen, "finish target " + JSON.stringify(options) + " " + launcher.status.textContent);
+        };
+        await search(first, "Delta");
+        const initialID = tabs.selectedID;
+        await readyLauncher(">by:Soto #(target)");
+        await dispatchAll({ ctrlKey: true });
+        const destID = tabs.selectedID, destTab = pane.getLibraryView(destID);
+        check(destID !== initialID && !!destTab, "Ctrl-click creates library tab");
+        await verify(destTab, A, [alpha], "new tab keeps current directory and mixed filters");
+        await verify(first, A, [delta], "source query after Ctrl-click");
+        tabs.select(initialID);
+        await readyLauncher("by:Soto year:2019 title:Beta");
+        const oldWindows = new Set(app.mainWindows());
+        await dispatchAll({ shiftKey: true });
+        const destWin = app.mainWindows().find(w => !oldWindows.has(w));
+        check(destWin && tabs.selectedID === initialID, "Shift-click creates destination window");
+        await verify(destWin.ZoteroPane.libraryView, L, [beta], "exact native IDs in target window");
+        win.focus();
+        await readyLauncher("title:Alpha");
+        launcher.targetMenu.click();
+        const targetButton = [...launcher.targets.children].find(btn => btn.textContent.startsWith(app.windowLabel(destWin)) && btn.textContent.includes("Beta"));
+        check(targetButton, "existing tab listed with its own search text");
+        await captureLauncher(launcher, "destinations");
+        const targetKey = key => win.document.activeElement.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        targetKey("End");
+        check(win.document.activeElement === launcher.targets.lastElementChild && launcher.tooltip.hidden, "chooser End key and no overlapping tooltip");
+        targetKey("ArrowUp");
+        check(win.document.activeElement === targetButton, "chooser selects the requested tab by keyboard");
+        targetKey("Enter");
+        await until(() => !launcher.applyingResults && !launcher.isOpen, "send to existing tab");
+        await verify(destWin.ZoteroPane.libraryView, L, [alpha], "chosen window tab gets new results");
+        await verify(first, A, [delta], "source after chooser");
+        check(box(first).value === "Delta" && box(destTab).value === ">by:Soto #(target)", "source inputs retained");
+        const transferable = (await app.tabRows(win, "", { includeLibrary: true })).find(row => row.win === win && row.tabID === destID);
+        check(!transferable.pinned, "second library tab can move");
+        const transferredID = await app.moveTab(transferable, destWin);
+        const transferred = await destWin.ZoteroPane.waitForLibraryView(transferredID);
+        await app.registerLibraryView(destWin, transferred);
+        await verify(transferred, A, [alpha], "mixed query follows moved library tab");
+        check(app.resolveTab(transferable).win === destWin && box(transferred).value === ">by:Soto #(target)" &&
+          app.nativeFor(destWin).active, "identity and query retained after library transfer");
+        await verify(first, A, [delta], "moving other tab leaves source query alone");
+        const mixed = app.nativeFor(destWin);
+        check(await mixed.applyQuery(mixed.spec("by:Soto #(target)", "library")), "apply unscoped mixed query");
+        await verify(transferred, L, [alpha], "unscoped query before transfer");
+        const backID = await destWin.Zotero_Tabs.moveToWindow(transferredID, win);
+        const back = await pane.waitForLibraryView(backID);
+        await app.registerLibraryView(win, back);
+        await verify(back, L, [alpha], "unscoped mixed query after native transfer");
+        check(box(back).value === "by:Soto #(target)" && app.nativeFor(win).active, "mixed syntax survives native parsing on transfer");
+        tabs.close(backID);
+        tabs.select(initialID);
+        const gone = app.resultTargets().find(e => e.target.win === destWin && e.target.type === "existing").target;
+        destWin.close();
+        await until(() => !app.windows.has(destWin), "destination window unload");
+        win.focus(); await readyLauncher("title:Beta");
+        check(!(await launcher.applyAll(gone)) && launcher.isOpen, "closed destination never reuses unrelated tab");
+        launcher.hide();
+        await verify(first, A, [delta], "original query after destination closed");
         await stage("second tab");
         await search(first, "Delta");
         await verify(first, A, [delta], "first tab query");
@@ -457,7 +909,41 @@ async function run() {
       await verify(first, A, [alpha, delta], "selection after re-enable");
       check(win.document.querySelectorAll(".qs-native-details").length === 1, "reenable once");
       const shared = { app, win, report, stage, check, until, delay };
-      await checkReader({ ...shared, lib, first, alpha, beta, b, directory, verify });
+      await stage("nested note conditions");
+      const addNote = async (parent, text, tag) => {
+        const n = new Zotero.Item("note");
+        n.parentID = parent.id;
+        n.setNote("<p>" + text + "</p>");
+        n.addTag(tag);
+        await n.saveTx({ skipSelect: true });
+        return n;
+      };
+      const notes = [await addNote(alpha, "friction", "read"), await addNote(beta, "stress", "read"),
+        await addNote(beta, "friction", "other"), await addNote(alpha, "friction second", "read")];
+      const group = [["groupStart", "true"], ["resultLevel", "note"], ["joinMode", "all"],
+        ["tag", "is", "read"], ["note", "contains", "friction"], ["groupEnd", "true"]];
+      const root = ["resultLevel", "item"];
+      for (const clauses of [[root, ["tag", "is", "target"], ...group], [...group, root]]) {
+        const query = new Zotero.Search();
+        query.libraryID = lib;
+        for (const [key, op, value] of clauses) query.addCondition(key, op, value || "");
+        const active = app.launcherFor(win);
+        active.show("items", false, null, false);
+        active.input.value = "";
+        await active.toggleAdvanced(true);
+        active.widget.search = query;
+        await delay(160);
+        active.widget.updateSearch();
+        const spec = active.spec();
+        const correct = ids => ids.join() === String(alpha.id);
+        check(correct(await active.widget.search.search()) && correct(await app.search.buildSearch(spec).search())
+          && correct((await app.search.search(spec, { limit: 0 })).itemIDs), "preserve note and parent levels");
+        const hits = await app.search.evidenceForItem(alpha, spec);
+        check(hits.filter(h => h.target).map(h => h.target.id).sort().join() === [notes[0].id, notes[3].id].sort().join(), "grouped note matches");
+        check(!(await app.search.evidenceForItem(beta, spec)).some(h => h.target), "exclude mismatched sibling notes");
+        active.hide();
+      }
+      await checkReader({ ...shared, lib, first, alpha, beta, delta, a, b, saved, directory, verify });
       await checkPreferences(shared);
       if (QA.modern) {
         await stage("close original window");

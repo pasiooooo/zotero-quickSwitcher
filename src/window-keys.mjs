@@ -60,6 +60,9 @@ export function installWindowKeys(win, prefs, callbacks) {
       wanted.push(shortcut ? { name: "tabs", shortcut, nativeMain: doc.documentElement.getAttribute("windowtype") !== "zotero:reader" && !!doc.getElementById("key_showTabsMenu"),
         nativeKeycode: !nativeTabs.getAttribute("key") && nativeTabs.getAttribute("keycode") } : { name: "tabs", value: "Accel+;" });
     }
+    // Last so a pre-existing custom shortcut always keeps its assignment.
+    const workspace = callbacks.workspaces && prefs.get("workspaceShortcut");
+    if (workspace) wanted.push({ name: "workspaces", value: workspace });
     const next = wanted.map(binding => ({ ...binding, shortcut: binding.shortcut || parseShortcut(binding.value, isMac) }));
     const commandset = doc.createXULElement("commandset"), keyset = doc.createXULElement("keyset"), seen = new Set();
     commandset.id = "qs-window-commands"; keyset.id = "qs-window-keys";

@@ -1,6 +1,6 @@
 # Zotero Quick Switcher
 
-[中文](#readme-zh) · [English](#readme-en) · [下载插件 / Download the XPI][releases]
+[中文](#readme-zh) · [English](#readme-en) · [下载 1.0.0 / Download 1.0.0 (.xpi)][xpi] · [更新记录 / Release notes][releases]
 
 <a id="readme-zh"></a>
 
@@ -8,11 +8,13 @@
 
 Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，你可以查文献、切换正在读的 PDF、跳到目录或运行命令。检索结果会标出匹配的文字，也会列出文献实际所属的目录。
 
-[安装](#install-zh) · [快速上手](#start-zh) · [检索语法](#syntax-zh) · [设置与同步](#sync-zh) · [开发](#dev-zh)
+[安装与升级](#install-zh) · [快速上手](#start-zh) · [检索语法](#syntax-zh) · [窗口与工作空间](#windows-zh) · [设置与同步](#sync-zh) · [开发](#dev-zh)
+
+**1.0.0 新用法**　在 Zotero 11 中，按 `Alt+O` 输入 [`by:Olson year:2025`](#fields-zh) 按作者和年份查文献，或输入 [`color:blue`](#hits-zh) 直接查看蓝色批注。要保留这一组窗口和阅读进度，按 [`Alt+Shift+;`](#windows-zh) 保存工作空间。
 
 ![检索 canopy 并限定 2025 年，三篇论文中已勾选前两篇。第三篇同时属于「树冠测绘」和「组会讨论」。](docs/demo/search-zh.png)
 
-图中三篇论文随机抽自 Crossref 检索结果，按顺序可查看 [Velasquez-Camacho 等](https://doi.org/10.1016/j.ufug.2025.129117)、[Fu 等](https://doi.org/10.1016/j.scs.2025.106857) 和 [Olson 等](https://doi.org/10.1016/j.compag.2025.110200) 的论文。目录和归档方式仅作演示。
+在 Zotero 11 中检索 `canopy year:2025`。图中依次为 [Velasquez-Camacho 等](https://doi.org/10.1016/j.ufug.2025.129117)、[Fu 等](https://doi.org/10.1016/j.scs.2025.106857) 和 [Olson 等](https://doi.org/10.1016/j.compag.2025.110200) 的论文。元数据来自 Crossref，目录和归档方式仅作演示。
 
 ### 功能
 
@@ -22,27 +24,28 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 | 匹配高亮 | 在结果、Zotero 条目列表和右侧信息栏标出匹配文字，查看摘要、笔记、批注或附件全文中的片段。 |
 | 目录位置 | 显示文献的多处归属，共用的上级路径只显示一次，直接所属的目录会高亮。 |
 | 阅读预览与切换 | 预览 PDF，切换标签页，按大纲标题跳转或分屏阅读。大纲会跟随当前章节，检索时保留上级标题。 |
+| 工作空间（Zotero 11） | 保存多个窗口中的标签页、检索条件与阅读位置。恢复时新开窗口，保留手头的工作。 |
 | 目录与命令 | 进入目录、保存搜索或 RSS，运行当前可用的 Zotero 和插件命令。 |
 | 复制与批量操作 | 多选文献，批量打开、定位、加入目录，或按选定的 CSL 样式复制引文和参考文献；也可以直接复制 PDF 文件。 |
 | 保存搜索 | 将常用查询存为动态搜索。可拖入同一文库的目录或另一条保存搜索，也可拖动排序。WebDAV 可同步这套布局。 |
 
 <a id="install-zh"></a>
 
-### 安装
+### 安装与升级
 
-**Quick Switcher 0.3.3** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。使用 Zotero 11 时，请安装 0.3.2 或更新版本。详见[兼容性测试记录](docs/zotero-11-validation.md)。
+**Quick Switcher 1.0.0** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。原生字段检索、跨窗口操作和工作空间需要 Zotero 11。Zotero 10 可继续使用 `@`、`#`、`:` 等[引导符](#syntax-zh)。[查看兼容性测试记录](docs/zotero-11-validation.md)
 
-1. 在 [Releases][releases] 下载 `.xpi` 安装包。普通用户不需要下载源码 ZIP。
+1. 下载 [zotero-quickswitcher-1.0.0.xpi][xpi]。如浏览器提示安装扩展，右键点击链接，选择「链接另存为」。
 2. 在 Zotero 打开「工具 → 插件」，点击齿轮，选择「从文件安装插件」，选中下载的 `.xpi`。
 3. 按 `Alt+O` 打开检索。在 Zotero 设置的 **Zotero Quick Switcher** 中可以修改快捷键、检索范围和外观。
 
-安装后，Zotero 会从[本仓库的更新清单][updates]检查新版本。要手动检查，可在「工具 → 插件」的齿轮菜单中选择「检查更新」。
+**从旧版升级**　在「工具 → 插件」的齿轮菜单中选择「检查更新」，Zotero 会读取[更新清单][updates]。也可以按上面的步骤直接安装新版，无需卸载旧版。
 
 <a id="start-zh"></a>
 
 ### 快速上手
 
-按 `Alt+O` 打开检索面板。留空可查看最近阅读，输入 `canopy :(2025)` 可在当前文库中查找含有 canopy 的 2025 年文献。用 `↓` 进入结果，也可用 `Alt+↑`、`Alt+↓` 选中文献。按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页，没有阅读附件时在文库中选中条目。`Esc` 关闭面板。
+按 `Alt+O` 打开检索面板。留空可查看最近阅读。要查找 2025 年含有 canopy 的文献，在 Zotero 11 输入 `canopy year:2025`，在 Zotero 10 输入 `canopy :(2025)`。用 `↓` 进入结果，也可用 `Alt+↑`、`Alt+↓` 选中文献。按 `Enter` 打开首选 PDF 或 EPUB。附件已经打开时切到已有标签页，没有阅读附件时在文库中选中条目。`Esc` 关闭面板。
 
 光标在输入框、当前停在首条结果时，按 `↑` 调出上一条查询，再用 `↑`、`↓` 翻看历史。向下翻到头会回到这次的输入。本机保留最近 30 条文献查询，回调时一并恢复字段条件和已选范围。
 
@@ -55,7 +58,8 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 | `Alt+Shift+O` | 全局检索 | Zotero 运行时，从其他应用唤起独立检索窗口。 |
 | `Alt+O` | 文献检索 | 查找文献，查看匹配片段和 PDF 预览。 |
 | `Alt+F` | 高级搜索 | 在 Zotero 原生条件编辑器中编辑当前查询。 |
-| `Alt+;` | 标签页切换 | 按最近使用顺序筛选已打开的标签页。 |
+| `Alt+;` | 标签页切换 | 筛选已打开的标签页，在 Zotero 11 中按窗口分组。 |
+| `Alt+Shift+;` | 工作空间 | 在 Zotero 11 中直接打开管理页，查看、保存或恢复工作空间。 |
 | `Alt+'` | 当前 PDF 大纲 | 查找章节标题，跳转或分屏阅读。 |
 | `Alt+/` | 目录切换 | 筛选文库、目录、保存搜索和 RSS，预览其中的条目。 |
 | `Alt+P` | 命令面板 | 输入命令名称，或用 `@` 选择 Zotero 或某个插件作为来源，按 `Enter` 执行。 |
@@ -63,6 +67,20 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 在设置中点击快捷键，再按下新的组合；`Esc` 取消录入。macOS 上用 `Option` 对应 `Alt`。全局快捷键可单独更改，录入时按 `Backspace` 或 `Delete` 可停用。Windows 上的独立窗口在鼠标所在屏幕打开，可拖动边框调整大小；按 `Esc` 隐藏，下次唤起时复用该窗口。
 
 标签页、大纲和目录是独立的切换模式，输入只筛选文字。目录切换从当前目录或正在读的 PDF 所属目录开始。
+
+<a id="windows-zh"></a>
+
+#### 窗口与工作空间（Zotero 11）
+
+- **切换标签页**　按 `Alt+;` 查找文库、目录、保存搜索、阅读器或笔记标签页。单窗口时省略窗口编号。固定文库或目录的名称显示在分隔线上，选中它按 `Enter` 可返回文库。多窗口时可切换到「最近使用」或「仅当前窗口」，还可以将未固定的标签页移至其他窗口。文献检索中的 `;(*)` 只筛选打开的阅读文档。
+- **发送检索结果**　在 `Alt+O` 里点「在 Zotero 显示全部结果」沿用当前文库视图。`Ctrl/Cmd` 点击新建文库标签页，`Shift` 点击新建窗口。旁边的 `▾` 可以指定已有窗口中的文库标签页，也能在指定窗口新建一页。用方向键选择、`Enter` 确认、`Esc` 返回。选择已有标签页会替换该页的查询。
+- **保存**　在 `Alt+;` 面板右上角点书签图标，输入名称并按 `Enter`，即可保存所有主窗口。标签页列表会保留当前筛选和选中项。
+- **管理与恢复**　按 `Alt+Shift+;` 打开工作空间，用 `↑/↓` 预览各窗口的标签页、搜索和 PDF 页码，按 `Enter` 恢复。也可以在这里重命名、更新或删除工作空间。按 `Alt+P` 搜索「工作空间」或已保存的名称也可进入。
+- **保存范围**　恢复时会在新窗口中重建标签顺序、固定状态、当前标签、目录、筛选条件和阅读位置。原窗口保持打开，已删除的来源会跳过。工作空间仅在手动操作时写入本机 Zotero 配置目录的 `quickswitcher-workspaces.json`，不参与 WebDAV 同步。
+
+![工作空间管理页显示「树冠研究 · 组会」的两个窗口和六个标签页，包含检索条件、固定的 PDF 和阅读页码。](docs/demo/workspaces-zh.png)
+
+图中的窗口、标签页名称和页码为演示数据。蓝点标记保存时正在使用的窗口及各窗口选中的标签页。
 
 #### PDF 大纲跟随与样式
 
@@ -78,6 +96,8 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 | 标签页切换 | 切到该页 | 在新窗口打开 PDF | 未分配 | 打开 DOI，没有 DOI 时打开 URL |
 | 大纲切换 | 跳到该节 | 在分屏中跳到该节 | 未分配 | 未分配 |
 | 目录切换 | 进入目录 | 进入上级目录 | 未分配 | 未分配 |
+
+在 Zotero 11，已经打开的 PDF 也可以用 `Shift+Enter` 在新窗口打开副本，原窗口保留阅读位置。选中文库、目录、保存搜索或笔记标签页时，面板只显示切换动作。
 
 在「检索」和「切换」设置中可以重新分配这些组合、留空，或把同一动作分给多个组合。文献检索和标签页模式还可分配为复制 PDF、引文或参考文献。大纲分屏会按窗口比例选择左右或上下排列，点击分屏右上角的 `×` 可回到单栏。
 
@@ -121,7 +141,7 @@ PPT CSL 推荐：
 
 ### 检索语法
 
-默认搜索题名、创建者、年份、DOI、引用键、标签和完整摘要。在「正文来源」还可勾选笔记、批注和附件全文。作者条件也匹配编辑者、贡献者等创建者，支持中英文姓名、全拼和小鹤双拼。
+默认搜索题名、创建者、年份、DOI、引用键、标签和完整摘要。在「正文来源」还可勾选笔记、批注和附件全文。作者条件也匹配编辑者、贡献者等创建者，支持中英文姓名、全拼和小鹤双拼。输入 `duan` 或 `dr` 可以找到姓段的作者。输入 `段` 只查姓名原文，不会经由双拼 `dr` 命中 `Andrew`，也不会匹配同音的「端」。
 
 | 默认引导符 | 条件 | 示例 |
 | --- | --- | --- |
@@ -136,11 +156,25 @@ PPT CSL 推荐：
 | `>` | 开头限定当前目录 | `>canopy` |
 | 空格 | 本次检索启用全部字段和正文来源 | 先按一次空格，再输入关键词 |
 
-输入引导符会出现条件块和候选列表。`Enter` 选定候选，`Tab` 离开当前块继续输入；相邻的条件块之间可以不加空格。引导符可在设置中修改，目录、大纲和标签页的引导符随对应快捷键的主键变化。
+#### 如何补全或跳出条件
+
+输入框用底色标出条件。输入 `by:` 或 `@` 后，横向补全栏最多显示 3 个最匹配的候选，下方保留完整列表。
+
+| 想做什么 | 按键 |
+| --- | --- |
+| 接受补全 | 用 `Alt+←/→` 选择横向候选，按 `Tab` 确认。也可在完整列表中用 `↑/↓` 选择，按 `Enter` 确认。 |
+| 保留部分输入并继续检索 | 在普通条件末尾按空格。没有候选时，`Tab` 也会结束条件。空条件按 `Tab` 取消。 |
+| 在条件里输入空格 | 键入 `by:(` 或 `@(`，插件会补上 `)`，光标停在括号内。继续输入 `Derek El` 即可。 |
+| 跳出括号或返回编辑 | 在右括号前按 `→` 或 `)` 跳出，按 `←` 回到括号内。光标在词中间时，按 `Tab` 可保留原文并跳出。 |
+| 删除空括号 | 在一对空括号中间按退格。普通分组也会自动补齐和成对删除。 |
+
+例如 `by:(Derek El) :(2024) fault` 会按部分姓名、年份和关键词共同筛选。`tag:(to read)` 和 `folder:(field notes)` 也支持这种写法。可以在设置中修改引导符，目录、大纲和标签页的引导符随对应快捷键的主键变化。
+
+在插件作者条件里，`by:(Derek El)` 支持部分匹配，`by:("Derek Elsworth")` 和 `@("Derek Elsworth")` 匹配完整姓名。Zotero 11 原生写法 `by:"Derek El"` 的引号将多个词合为一段，作者字段仍使用「包含」。
 
 输入 `#` 可浏览所选文库中的标签。按 `Enter` 选中某个标签，只看带该标签的文献；也可以直接输入 `#待读`，匹配名称含「待读」的标签。`#(待读) :(2025)` 可以进一步限定年份。
 
-多个关键词默认同时匹配。要组合布尔条件，请用大写的 `AND`、`OR`、`NOT` 和括号。小写或混合大小写的 `and`、`or`、`not` 仍是关键词，例如 `Earthquakes and Friction Laws`。双引号保留完整短语或字段值，其中的大写运算符也按文字搜索。未加引号的条件支持 `*` 和 `?`。要搜索引导符或括号本身，在前面加反斜杠，如 `\@Draft`、`\(`。
+多个关键词默认同时匹配。要组合布尔条件，请用大写的 `AND`、`OR`、`NOT` 和括号。在自由文本中，小写或混合大小写的 `and`、`or`、`not` 按普通词检索，例如 `Earthquakes and Friction Laws`。双引号保留完整短语或字段值，其中的大写运算符也按文字搜索。未加引号的条件支持 `*` 和 `?`。要搜索引导符或括号本身，在前面加反斜杠，如 `\@Draft`、`\(`。
 
 ```text
 canopy "urban heat"
@@ -149,7 +183,26 @@ canopy @(Olson) :(2024 OR 2025)
 (canopy OR photogrammetry) NOT !("Sustainable Cities and Society")
 ```
 
+<a id="fields-zh"></a>
+
+#### 原生字段和组合条件
+
+在 Zotero 11 的 `Alt+O` 输入 `by:Ellsworth year:2015-2024`，也可以写成 `/(诱发地震) by:Ellsworth year:2015-2024 #(精读)`。原生字段可以和自定义引导符共用。纯原生表达式采用 Zotero 的解析规则，混合表达式在条件之间也接受小写 `and`、`or`。输入 `by:` 会打开和 `@` 相同的作者列表。`year:`、`journal:`、`publisher:`、`tag:`、`type:`、`folder:` 也有对应的候选面板。这些面板和普通字段使用相同的 `Tab` 补全操作。Zotero 10 可用插件写法 `@(Ellsworth) :(2015-2024)`。
+
+| 条件 | 用途 |
+| --- | --- |
+| `:(2015-2024)`、`:(>=2020)` | 按出版年份筛选，范围含两端。支持 `>`、`<`、`>=`、`<=`。 |
+| `added:2026-12` | 在指定年月添加的条目。 |
+| `has:pdf`、`has:!pdf` | 有或没有 PDF 附件。其他格式的附件不算 PDF，已移入回收站的 PDF 不计。 |
+| `has:annotation`、`color:blue` | 有批注，或有蓝色批注。 |
+| `notes:>=2` | 至少有两条笔记。 |
+| `empty:DOI` | DOI 字段为空。 |
+
+<a id="hits-zh"></a>
+
 #### 结果与预览
+
+笔记和批注按所属文献汇总。直接搜索笔记、批注或颜色时自动展开命中列表。点数量可以收起或重新展开，在输入框按 `Alt+Shift+→` 可直接进入列表。批注显示颜色、页码和片段，同一批注的正文和评论只计一次。用 `↑/↓` 选择，点击或按 `Enter` 打开笔记或跳到批注，按 `Esc` 返回输入框。`Alt+↑/↓` 继续用于选择文献。
 
 结果列出题名、创建者、年份、出版来源和目录树。点击作者、年份、出版来源或路径中的任一目录，会把它加入查询。按住 `Ctrl/Cmd` 点击高亮的直接所属目录，会进入该目录、选中文献并标出文献的其他归属；用同一组合点击普通上级路径则打开该目录。附件、子笔记和批注沿用顶层文献的目录位置。
 
@@ -159,13 +212,15 @@ canopy @(Olson) :(2024 OR 2025)
 
 #### Web of Science 检索式
 
+点输入框右侧的「查看检索式与编辑条件」可展开完整检索式。普通关键词只显示在输入框中。
+
 按默认设置，`Earthquakes and Friction Laws` 可复制为 `TS=(Earthquakes and Friction Laws)`，`canopy :(2025)` 可复制为 `(TS=(canopy) AND PY=(2025))`。需要在 WoS 中匹配完整题名时，可给题名加双引号。导出会略去 Zotero 标签、目录、标签页和大纲等本地条件，并保留其余条件的布尔分组。只有年份或表达式无法安全转换时，面板会说明原因，不覆盖剪贴板。WoS 的收录范围和匹配规则与本机文库不同，结果不一定相同。
 
 ### 高级搜索与保存搜索
 
 按 `Alt+F`，或点击检索式旁的高级按钮，把当前查询转到 Zotero 原生条件编辑器。可调整字段、运算符和条件组，再保存为动态搜索。收起编辑器再展开，已编辑的条件仍在；超过五行条件时，可在条件区内滚动。跨文库检索需要先选定一个文库才能保存。
 
-原生条件随文献和目录成员变化而更新。作者别名和带通配符的目录名、标签名在保存时展开：若后来新增匹配的名称，须重新检索并保存。原生编辑器没有标签页和大纲这两类条件，它们由插件在运行时计算；停用插件或扩展规则尚未同步时，这类保存搜索返回空结果。
+原生条件随文献和目录成员变化而更新。作者别名和带通配符的目录名、标签名在保存时展开，若后来新增匹配的名称，须重新检索并保存。打开的标签页、PDF 大纲和 `has:!pdf` 由插件在运行时计算。可在启动器中保存这些动态条件，无法转入原生高级编辑器。停用插件或扩展规则尚未同步时，这类保存搜索返回空结果。
 
 #### 将保存搜索放进目录并排序
 
@@ -177,7 +232,9 @@ canopy @(Olson) :(2024 OR 2025)
 
 ### 设置与同步
 
-设置分为「检索」「引用复制」「切换」「命令」「外观」「WebDAV 同步」六页。可调整快捷键、默认范围、预览、面板大小、主题和高亮颜色。默认不会恢复上次查询。配置支持导入、导出和重置。
+设置分为「通用」「检索」「引用复制」「切换」「命令」五页。外观、面板尺寸和 WebDAV 同步集中在「通用」，导出、导入和重置配置也只在这一页底部显示。检索、候选列表和切换器共用面板宽度，默认占当前窗口的 62%，预览在面板内展开。窄窗口会尽量保留 360 像素的可用宽度。默认不会恢复上次查询。
+
+在 Zotero 11 的「切换 → 标签页」中可以修改工作空间快捷键。录入时按 `Backspace` 或 `Delete` 停用。此快捷键只保存在本机。
 
 「界面语言」可选「跟随 Zotero」、English 或简体中文。切换语言时，「工具 → 插件」中的 Quick Switcher 描述也会立即更新。停用插件后，描述按 Zotero 的语言显示，重新启用后恢复你的选择。
 
@@ -187,7 +244,7 @@ canopy @(Olson) :(2024 OR 2025)
 | --- | --- |
 | 文献元数据、原生查询条件、文献的目录归属 | 由 Zotero 同步。 |
 | 保存搜索布局、扩展查询规则、可移植设置（含回车动作、引用字体和字号、CSL 规则） | 通过插件的 WebDAV 同步。 |
-| WebDAV 用户名和凭据、设备标识、全局快捷键、查询历史、最近阅读 | 留在本机，不写入配置导出文件。 |
+| 工作空间及其快捷键、WebDAV 用户名和凭据、设备标识、全局快捷键、查询历史、最近阅读 | 留在本机，不写入配置导出文件。 |
 
 布局改动立即在本机生效。离线时保留待同步的改动；启用自动同步后，默认每 60 秒检查一次，合并冲突，失败时显示错误。服务器地址不参与自动同步，但手动导出的配置包含该地址，分享文件前请检查。
 
@@ -220,11 +277,13 @@ PDF 预览、大纲和文件复制都需要本机可读的附件；全文检索�
 
 Zotero Quick Switcher is a keyboard launcher for Zotero. Use one panel to find a paper, switch to a PDF you have open, jump to a collection or run a command. Search results show the matching text and the collections each paper belongs to.
 
-[Installation](#install-en) · [Quick start](#start-en) · [Search syntax](#syntax-en) · [Settings and sync](#sync-en) · [Development](#dev-en)
+[Installation and updates](#install-en) · [Quick start](#start-en) · [Search syntax](#syntax-en) · [Windows and workspaces](#windows-en) · [Settings and sync](#sync-en) · [Development](#dev-en)
+
+**New in 1.0.0** — In Zotero 11, press `Alt+O` and try [`by:Olson year:2025`](#fields-en) to find papers by author and year, or [`color:blue`](#hits-en) to see matching blue annotations. Press [`Alt+Shift+;`](#windows-en) to save your open windows and reading positions as a workspace.
 
 ![A search for canopy in 2025 returns three papers. The first two are selected. The third belongs to both Canopy mapping and Journal club.](docs/demo/search-en.png)
 
-The three papers were sampled at random from Crossref results. In the order shown, they are by [Velasquez-Camacho et al.](https://doi.org/10.1016/j.ufug.2025.129117), [Fu et al.](https://doi.org/10.1016/j.scs.2025.106857) and [Olson et al.](https://doi.org/10.1016/j.compag.2025.110200). The collections were created for this demo.
+The screenshot shows `canopy year:2025` in Zotero 11. The results show papers by [Velasquez-Camacho et al.](https://doi.org/10.1016/j.ufug.2025.129117), [Fu et al.](https://doi.org/10.1016/j.scs.2025.106857) and [Olson et al.](https://doi.org/10.1016/j.compag.2025.110200). The metadata comes from Crossref. The collections were created for this demo.
 
 ### Features
 
@@ -234,27 +293,28 @@ The three papers were sampled at random from Crossref results. In the order show
 | Match highlighting | See what matched in the results, Zotero’s item list and the item details pane. Read snippets from abstracts, notes, annotations or attachment text. |
 | Collection paths | See every collection an item belongs to. Shared parent paths appear once; direct memberships stand out. |
 | Reading and previews | Preview a PDF, switch tabs or jump to a heading in the current view or a split pane. The outline follows your reading position and keeps parent headings visible when you search. |
+| Workspaces (Zotero 11) | Save tabs, searches and reading positions across windows. Restore them in new windows while keeping your current work open. |
 | Collections and commands | Open a collection, saved search or RSS feed. Run commands available from Zotero and its plugins in the current context. |
 | Clipboard and batch actions | Open, locate or file several papers at once. Copy their PDFs, or copy citations and bibliography entries in your chosen CSL style. |
 | Saved searches | Save a query, nest it under a collection or another saved search in the same library, or drag it to reorder it. WebDAV can sync this layout. |
 
 <a id="install-en"></a>
 
-### Installation
+### Installation and updates
 
-**Quick Switcher 0.3.3** supports **Zotero 10.0.7 and later 10.x versions, and Zotero 11.x**. For Zotero 11, install version 0.3.2 or later. See the [compatibility test report](docs/zotero-11-validation.md).
+**Quick Switcher 1.0.0** supports **Zotero 10.0.7 and later 10.x releases, and Zotero 11.x**. Native field syntax, cross-window controls and workspaces require Zotero 11. In Zotero 10, use [prefixes](#syntax-en) such as `@`, `#` and `:`. [See the compatibility tests](docs/zotero-11-validation.md).
 
-1. Download the `.xpi` file from [Releases][releases]. You don’t need the source ZIP to install the plugin.
+1. Download [zotero-quickswitcher-1.0.0.xpi][xpi]. If your browser offers to install the extension, right-click the link and choose **Save Link As**.
 2. In Zotero, open **Tools → Plugins**, click the gear, choose **Install Plugin From File**, and select the `.xpi`.
 3. Press `Alt+O` to open search. To change the shortcuts, search scope or appearance, open **Zotero Quick Switcher** in Zotero’s settings.
 
-Zotero checks this repository’s [update feed][updates] for new versions. To check manually, open **Tools → Plugins** and choose **Check for Updates** from the gear menu.
+**Upgrading from an earlier version?** In **Tools → Plugins**, choose **Check for Updates** from the gear menu. Zotero reads the [update feed][updates]. You can also install the new XPI over your existing version.
 
 <a id="start-en"></a>
 
 ### Quick start
 
-Press `Alt+O`. Leave the search box empty to see recent reading, or type a query such as `canopy :(2025)` to search the current library. Press `↓` to move into the results, or use `Alt+↑` and `Alt+↓` to select a paper. `Enter` opens its preferred PDF or EPUB, switches to the attachment’s tab if it’s already open, or selects the item in the library if it has no reader attachment. `Esc` closes the panel.
+Press `Alt+O`. Leave the search box empty to see recent reading. To find papers on canopy published in 2025, type `canopy year:2025` in Zotero 11 or `canopy :(2025)` in Zotero 10. Press `↓` to move into the results, or use `Alt+↑` and `Alt+↓` to select a paper. `Enter` opens its preferred PDF or EPUB, switches to the attachment’s tab if it’s already open, or selects the item in the library if it has no reader attachment. `Esc` closes the panel.
 
 With the cursor in the search box and the first result selected, press `↑` to recall the previous query. Use `↑` and `↓` to browse; going past the newest query brings back your draft. The last 30 item searches stay on this device, including field filters and any selected scope.
 
@@ -267,7 +327,8 @@ If you copied plain text in the last three seconds, regular search shows it in g
 | `Alt+Shift+O` | Global search | Open a separate search window from another app while Zotero is running. |
 | `Alt+O` | Item search | Find papers, read matching passages and preview PDFs. |
 | `Alt+F` | Advanced search | Edit the current query in Zotero’s native condition editor. |
-| `Alt+;` | Tab switcher | Filter open tabs, most recently used first. |
+| `Alt+;` | Tab switcher | Filter open tabs, grouped by window in Zotero 11. |
+| `Alt+Shift+;` | Workspaces | Open the workspace manager in Zotero 11 to preview, save or restore workspaces. |
 | `Alt+'` | PDF outline | Find a heading and jump to it in the current view or a split pane. |
 | `Alt+/` | Collection switcher | Find a library, collection, saved search or RSS feed and preview its items. |
 | `Alt+P` | Command palette | Type a command name, or use `@` to pick Zotero or a plugin as the source. Press `Enter` to run the command. |
@@ -275,6 +336,20 @@ If you copied plain text in the last three seconds, regular search shows it in g
 To change a shortcut, click it in settings and press the new combination. `Esc` cancels. On macOS, use `Option` for `Alt`. The global shortcut has its own setting; press `Backspace` or `Delete` while recording to disable it. On Windows the separate window opens on the screen containing the pointer. Drag its border to resize it or press `Esc` to hide it. Calling it up again reuses the same window.
 
 The tab, outline and collection switchers use plain text, not the query syntax. The collection switcher starts at the selected collection or one containing the PDF you’re reading.
+
+<a id="windows-en"></a>
+
+#### Windows and workspaces (Zotero 11)
+
+- **Switch tabs.** Press `Alt+;` to find a library, collection, saved search, reader or note tab. A single window has no window number. Select the pinned library or collection heading and press `Enter` to return to the library. With multiple windows you can sort by recent use, limit results to this window or move an unpinned tab to another window. The `;(*)` item filter searches open documents only.
+- **Send results to a library tab.** Click **Show all results in Zotero** to use the current library view. `Ctrl/Cmd`-click opens a new library tab and `Shift`-click opens a new window. Use the adjacent `▾` to pick an existing library tab or create one in a specific window. Navigate with the arrow keys, confirm with `Enter` or dismiss with `Esc`. Sending results to an existing tab replaces its query.
+- **Save a workspace.** Press `Alt+;`, click the bookmark button, enter a name and press `Enter`. This saves all main windows and keeps the tab filter and selection in place.
+- **Manage and restore.** Press `Alt+Shift+;` to open Workspaces. Use `↑/↓` to preview tabs, searches and PDF pages in each window. Press `Enter` to restore. You can also rename, update or delete a workspace here. In `Alt+P`, search for “workspace” or a saved name for direct access.
+- **What gets saved.** Restoring opens new windows with the saved tab order, pins, active tabs, collections, filters and reading positions. Existing windows stay open. Missing items and collections are skipped. Only manual saves update `quickswitcher-workspaces.json` in the local Zotero profile. This file stays outside WebDAV sync.
+
+![The Canopy journal club workspace previews two windows and six tabs, including searches, a pinned PDF and reading positions.](docs/demo/workspaces-en.png)
+
+The windows, tab names and page numbers are examples. Blue dots mark the active window and the selected tab in each window at the time of saving.
 
 #### Following the PDF outline
 
@@ -290,6 +365,8 @@ Both the switcher and Zotero’s outline sidebar leave the active heading alone 
 | Tab switcher | Switch to the tab | Open the PDF in a new window | Unassigned | Open the DOI, or the URL if there’s no DOI |
 | PDF outline | Jump to the heading | Open the heading in a split pane | Unassigned | Unassigned |
 | Collection switcher | Open the collection | Open its parent | Unassigned | Unassigned |
+
+In Zotero 11, `Shift+Enter` can open a second copy of an open PDF in a new window while preserving your place in the original. Library, collection, saved-search and note tabs offer only the switch action.
 
 Under **Search** and **Switchers**, you can reassign a combination, leave it blank or give the same action more than one shortcut. In item search and the tab switcher, you can also assign a shortcut to copy a PDF, citation or bibliography. The outline splits the reader side by side or top to bottom according to the window’s proportions. Click the `×` at the top right of the split to return to one pane.
 
@@ -333,7 +410,7 @@ PPT CSL Recommend：
 
 ### Search syntax
 
-By default, search covers titles, creators, years, DOIs, citation keys, tags and full abstracts. Under **Text sources**, you can also include notes, annotations and attachment full text. The author filter includes editors, contributors and other creators. It accepts Chinese and English names, full pinyin and Xiaohe double pinyin.
+By default, search covers titles, creators, years, DOIs, citation keys, tags and full abstracts. Under **Text sources**, you can also include notes, annotations and attachment full text. The author filter includes editors, contributors and other creators. It accepts Chinese and English names, full pinyin and Xiaohe double pinyin. Both `duan` and `dr` can find `段`. Typing `段` searches written names only, so it won’t pick up `Andrew` or the homophone `端`.
 
 | Default prefix | Filter | Example |
 | --- | --- | --- |
@@ -348,11 +425,25 @@ By default, search covers titles, creators, years, DOIs, citation keys, tags and
 | `>` | Current collection, when typed first | `>canopy` |
 | Space | All fields and text sources for this search | Press Space once before typing the keywords |
 
-A prefix opens a filter and a list of suggestions. Press `Enter` to choose a suggestion and `Tab` to leave the filter and keep typing. Adjacent filters don’t need a space between them. You can change the prefixes in settings. The collection, outline and tab prefixes follow the main key of their respective switcher shortcuts.
+#### Completing and leaving a filter
+
+A tinted background marks each filter. After you type `by:` or `@`, the completion bar shows up to three top matches and the full list stays available below.
+
+| Goal | Keys |
+| --- | --- |
+| Accept a suggestion | Choose with `Alt+←/→` and press `Tab`. In the full list, use `↑/↓` and `Enter`. |
+| Keep a partial value and move on | Press Space at the end of a regular filter. With no suggestion, `Tab` ends the filter or cancels an empty one. |
+| Type spaces inside a filter | Type `by:(` or `@(`. The closing parenthesis appears automatically. Type `Derek El` between the parentheses. |
+| Leave a group or edit it again | Just before the closing parenthesis, press `→` or `)` to move past it. Press `←` to return. In the middle of a word, `Tab` leaves the field unchanged. |
+| Remove an empty pair | Press Backspace between the parentheses. Pairing and deletion also work for ordinary groups. |
+
+For example, `by:(Derek El) :(2024) fault` combines a partial author name, a year and a keyword. Try `tag:(to read)` or `folder:(field notes)` for tags and collections. You can change prefixes in settings. The collection, outline and tab prefixes follow the main key of their respective switcher shortcuts.
+
+The plugin’s `by:(Derek El)` matches partial names. Use `by:("Derek Elsworth")` or `@("Derek Elsworth")` for a full name. In Zotero 11’s native `by:"Derek El"` syntax, the quotes keep the words together and the creator field still uses “contains”.
 
 Type `#` to browse tags in the selected library or libraries. Press `Enter` on a tag to find items with that exact tag, or type `#review` to match tag names containing “review”. Combine `#("to read")` with `:(2025)` to narrow your reading list by year.
 
-All keywords must match by default. Use uppercase `AND`, `OR`, `NOT` and parentheses to combine conditions. Lowercase or mixed-case words stay literal, as in `Earthquakes and Friction Laws`. Double quotes preserve a phrase or field value and make uppercase operators literal too. Unquoted conditions accept `*` and `?`. To search for a prefix or parenthesis literally, escape it with a backslash, as in `\@Draft` or `\(`.
+All keywords must match by default. Use uppercase `AND`, `OR`, `NOT` and parentheses to combine conditions. In free text, lowercase or mixed-case words stay literal, as in `Earthquakes and Friction Laws`. Double quotes preserve a phrase or field value and make uppercase operators literal too. Unquoted conditions accept `*` and `?`. To search for a prefix or parenthesis literally, escape it with a backslash, as in `\@Draft` or `\(`.
 
 ```text
 canopy "urban heat"
@@ -361,7 +452,26 @@ canopy @(Olson) :(2024 OR 2025)
 (canopy OR photogrammetry) NOT !("Sustainable Cities and Society")
 ```
 
+<a id="fields-en"></a>
+
+#### Native fields and combined filters
+
+In Zotero 11, press `Alt+O` and try `by:Ellsworth year:2015-2024` or `/(Seismicity) by:Ellsworth year:2015-2024 #(review)`. Native field names work alongside custom prefixes. Zotero parses fully native queries. Mixed queries also accept lowercase `and` and `or` between conditions. Typing `by:` opens the same author list as `@`. Try `year:`, `journal:`, `publisher:`, `tag:`, `type:` or `folder:` for other pickers. In the horizontal completion bar, use `Alt+←/→` to choose and `Tab` to complete. In Zotero 10, use `@(Ellsworth) :(2015-2024)`.
+
+| Filter | Matches |
+| --- | --- |
+| `:(2015-2024)`, `:(>=2020)` | Publication years, including both ends of a range. Comparisons also accept `>`, `<`, `>=` and `<=`. |
+| `added:2026-12` | Items added in that month. |
+| `has:pdf`, `has:!pdf` | Items with or without a PDF. Trashed PDFs and other file formats do not count. |
+| `has:annotation`, `color:blue` | Items with annotations, or with a blue annotation. |
+| `notes:>=2` | Items with at least two notes. |
+| `empty:DOI` | Items with an empty DOI field. |
+
+<a id="hits-en"></a>
+
 #### Results and previews
+
+Matching notes and annotations appear under their parent item. Explicit note, annotation and color searches expand matches automatically. Click the count to collapse or reopen the list. Press `Alt+Shift+→` in the search box to focus the first match. Annotations include a color, page and excerpt. An annotation counts once even if its text and comment both match. Use `↑/↓` to choose a match, click or press `Enter` to open it, and press `Esc` to return to the input. `Alt+↑/↓` still selects papers.
 
 Results show the title, creators, year, publication and collection tree. Click an author, year, publication or any collection in a path to add it to the query. `Ctrl/Cmd+click` a highlighted collection to open it, select the paper and show its other memberships. The same gesture on an ordinary parent path opens that collection. Attachments, child notes and annotations use the top-level item’s collection paths.
 
@@ -371,13 +481,15 @@ Expand the preview to see metadata, matching passages and the PDF. PDF pages loa
 
 #### Web of Science queries
 
+Click **Show expression and edit filters** at the right of the search box to inspect the full expression. Ordinary keywords stay in the input.
+
 With the default settings, `Earthquakes and Friction Laws` copies as `TS=(Earthquakes and Friction Laws)`, and `canopy :(2025)` copies as `(TS=(canopy) AND PY=(2025))`. Put a title in double quotes to search for it as an exact phrase in WoS. The copy omits Zotero tags, collections, tabs and outline filters, and keeps the Boolean grouping of the remaining conditions. If only a year remains or the expression can’t be converted safely, the panel explains why and leaves the clipboard untouched. WoS coverage and matching rules differ from your local library’s, so results can differ.
 
 ### Advanced search and saved searches
 
 Press `Alt+F` or click the advanced search button beside the query to open Zotero’s native condition editor. Edit fields, operators or groups, then save the query as a dynamic search. Collapsing and reopening the editor keeps your edits. If there are more than five rows of conditions, scroll within the editor. For a cross-library query, choose one library before saving.
 
-Native conditions update as items and memberships change. Author aliases and wildcard collection or tag names expand when you save: run the query and save it again to include new matching names. Zotero’s native editor has no fields for tabs or PDF outlines; the plugin evaluates those filters when the search runs. A saved search that depends on them returns no results if the plugin is disabled or the rules haven’t synced yet.
+Native conditions update as items and memberships change. Author aliases and wildcard collection or tag names expand when you save. Run the query and save it again to include new matching names. The launcher can save open-tab, PDF outline and `has:!pdf` filters as dynamic searches. These filters require the plugin at runtime and cannot be edited in Zotero’s native advanced editor. They return no results when the plugin is disabled or its rules haven’t synced yet.
 
 #### Moving and sorting saved searches
 
@@ -389,7 +501,9 @@ Moving a saved search leaves its conditions and the papers it finds unchanged. T
 
 ### Settings and sync
 
-The settings tabs are **Search**, **Citations**, **Switchers**, **Commands**, **Appearance** and **WebDAV sync**. They cover shortcuts, default scope, previews, panel size, theme and highlight colors. Restoring the last query is off by default. You can import, export or reset your configuration.
+The five tabs are **General**, **Search**, **Citations**, **Switchers** and **Commands**. **General** contains appearance, panel size and WebDAV sync. Export, import and reset appear only at the bottom of that tab. Search, pickers and switchers share the same width, 62% of the current window by default. Previews open inside the panel. Narrow windows keep at least 360 pixels for the panel when space permits. Restoring the last query is off by default.
+
+In Zotero 11, change the workspace shortcut under **Switchers → Tabs**. Press `Backspace` or `Delete` while recording to disable it. This shortcut stays on the current device.
 
 Set **Interface language** to **Follow Zotero**, **English** or **简体中文**. The Quick Switcher description under **Tools → Plugins** updates immediately. While the plugin is disabled, Zotero chooses the language. Re-enabling the plugin restores your choice.
 
@@ -399,7 +513,7 @@ Search works without WebDAV. To sync across devices, enter the server URL, usern
 | --- | --- |
 | Item metadata, native search conditions and collection memberships | Zotero syncs these. |
 | Saved-search layout, extended query rules and portable settings, including Enter actions, citation font and size, and CSL rules | The plugin syncs these over WebDAV. |
-| WebDAV username and credentials, device ID, global shortcut, query history and recent reading | Stay on the device and are left out of configuration exports. |
+| Workspaces and their shortcut, WebDAV username and credentials, device ID, global shortcut, query history and recent reading | Stay on the device and are left out of configuration exports. |
 
 Layout changes take effect locally right away, including when you’re offline. With automatic sync enabled, the plugin checks every 60 seconds by default, merges conflicting changes and reports any errors. The server URL doesn’t sync, but it does appear in manually exported settings. Check that file before sharing it.
 
@@ -426,6 +540,7 @@ The global shortcut is available only on Windows and macOS and may conflict with
 
 Licensed under [AGPL-3.0-or-later][license]. The XPI includes the full license, along with [Zotero’s copyright and trademark notices and the MIT license for `pinyin-pro`][third-party].
 
+[xpi]: https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v1.0.0/zotero-quickswitcher-1.0.0.xpi
 [releases]: https://github.com/pasiooooo/zotero-quickSwitcher/releases/latest
 [updates]: https://raw.githubusercontent.com/pasiooooo/zotero-quickSwitcher/main/updates.json
 [issues]: https://github.com/pasiooooo/zotero-quickSwitcher/issues

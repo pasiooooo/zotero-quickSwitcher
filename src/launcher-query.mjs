@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { fieldGroupAt } from "./field-picker.mjs";
+
 export const PRE_TAG_PREFIXES = Object.freeze({ author: "@", directory: "/", year: ":", venue: "!", type: "%", current: ">", outline: "'", fulltext: " ", tabs: ";" });
 export const DEFAULT_PREFIXES = Object.freeze({ ...PRE_TAG_PREFIXES, tag: "#" });
 export const PRIOR_PREFIXES = Object.freeze({ ...PRE_TAG_PREFIXES, directory: "#", tabs: "\t" });
@@ -47,6 +49,9 @@ function markerType(value, index, prefixes) {
   const char = value[index];
   if (!char) return undefined;
   const type = Object.keys(modes).find(type => prefixes[type] === char);
+  // Only a free-standing :(...) is a year. Never split a field name
+  // from its colon, including while the field name is still incomplete.
+  if (char === ":" && value[index + 1] === "(" && /[\p{L}\p{N}_]/u.test(value[index - 1] || "")) return;
   if (type && /[\p{L}\p{N}]/u.test(char)) return value[index + 1] === "(" ? type : undefined;
   if (type === "author" || type === "directory" && char !== "/") return type;
   const boundary = value[index + 1] === "(" || index === 0 || /[\s(]/u.test(value[index - 1]) || followsClosingGroup(value, index)
@@ -65,7 +70,7 @@ function readValue(value, start, quoted = false, prefixes = DEFAULT_PREFIXES) {
   return { text, end: quoted && value[end] === '"' ? end + 1 : end };
 }
 
-export function parseLauncherInput(value, mode = "items", caret = value.length, prefixes = DEFAULT_PREFIXES) {
+export function parseLauncherInput(value, mode = "items", caret = value.length, prefixes = DEFAULT_PREFIXES, parser = globalThis.Zotero?.SearchQuery) {
   value = String(value);
   prefixes = syntax(prefixes);
   if (mode === "tabs") {
@@ -76,7 +81,7 @@ export function parseLauncherInput(value, mode = "items", caret = value.length, 
   if (mode === "directories") return { mode, kind: "directories", text: literalInput(value.startsWith(prefixes.directory) ? value.slice(1) : value, prefixes).trim() };
   const current = !outline && (value.startsWith(prefixes.current) || prefixes.current === "'" && value.startsWith("‘"));
   const fulltext = !outline && !current && value.startsWith(prefixes.fulltext);
-  if (structuredInput(value, prefixes)) return parseStructuredInput(value, mode, caret, prefixes, { outline, current, fulltext });
+  if (structuredInput(value, prefixes)) return parseStructuredInput(value, mode, caret, prefixes, { outline, current, fulltext, parser });
   const parts = [], filters = [];
   let index = outline && value.startsWith(prefixes.outline) || current || fulltext ? 1 : 0, buffer = "", start = index;
   const flush = () => { if (buffer) parts.push({ raw: buffer, start, end: index }); buffer = ""; };
@@ -141,7 +146,7 @@ export function replaceLauncherFilter(value, filter, label, prefixes = DEFAULT_P
     let caret = filter.replaceStart + name.length;
     while (replacement[caret] === ")") caret++;
     const space = !replacement[caret] || !/\s/u.test(replacement[caret]);
-    return { value: replacement.slice(0, caret) + (space ? " " : "") + replacement.slice(caret), caret: caret + (space ? 1 : 0) };
+    return { value: space ? replacement.slice(0, caret) + " " + replacement.slice(caret) : replacement, caret: caret + 1 };
   }
   const prefix = value.slice(0, filter.start), separator = prefix && !/\s$/u.test(prefix) ? " " : "";
   const replacement = `${filter.negated ? "-" : ""}${syntax(prefixes)[filter.type]}${name} `;
@@ -182,8 +187,21 @@ function hasOutlineScope(value, prefixes) {
   return false;
 }
 
-function parseStructuredInput(value, mode, caret, prefixes, { outline, current, fulltext, literalGuides = false, offset }) {
-  const filters = [], words = [], scopes = [];
+export function closingParenthesis(value, open) {
+  let depth = 0, quoted = false;
+  for (let index = open; index < value.length; index++) {
+    if (value[index] === "\\") { index++; continue; }
+    if (value[index] === '"') { quoted = !quoted; continue; }
+    if (quoted) continue;
+    if (value[index] === "(") depth++;
+    if (value[index] === ")" && !--depth) return index;
+  }
+  return -1;
+}
+
+export function parseStructuredInput(value, mode, caret, prefixes, { outline, current, fulltext, literalGuides = false, offset, inline, parser }) {
+  const filters = [], words = [], scopes = [], nativeGroups = [];
+  const namedFields = mode === "items" && value.includes(":(");
   let index = offset ?? (outline && value.startsWith(prefixes.outline) || current || fulltext ? 1 : 0), error = "", depth = 0;
   const guideAt = index => literalGuides ? undefined : markerType(value, index, prefixes);
   const fail = message => { error ||= message; };
@@ -203,23 +221,44 @@ function parseStructuredInput(value, mode, caret, prefixes, { outline, current, 
   };
   const primary = (field, endAtParen) => {
     skip(); const start = index;
+    if (!field && inline?.has(start)) {
+      index = inline.get(start);
+      return { inline: value.slice(start, index), start, end: index };
+    }
     if (index >= value.length || endAtParen && value[index] === ")") { if (field?.type !== "outline") fail("请补全括号中的条件"); return null; }
     if (["AND", "OR"].includes(operator())) { fail("请补全布尔运算符两侧的条件"); index += operator().length; return null; }
     if (operator() === "NOT") { index += 3; const child = primary(field, endAtParen); return child && { op: "NOT", children: [child], start, end: index }; }
     let negated = false, marker = index;
-    if (value[index] === "-" && guideAt(index + 1)) { negated = true; marker = ++index; }
-    const type = guideAt(index);
+    const named = namedFields && !field && fieldGroupAt(value, value[index] === "-" ? index + 1 : index, parser);
+    if (value[index] === "-" && (named || guideAt(index + 1))) { negated = true; marker = ++index; }
+    const type = named?.type || guideAt(index);
+    if (type === "native") {
+      const matched = closingParenthesis(value, named.open);
+      const close = matched < 0 ? value.length - Number(value.endsWith(")")) : matched;
+      if (matched < 0) fail("请补全检索式中的括号");
+      index = matched < 0 ? value.length : close + 1;
+      const body = value.slice(named.open + 1, close).trim();
+      if (!body || body === '""') fail("请补全字段条件");
+      // Use one native value, never let an inner word become a global
+      // keyword. Keep offsets in the original text for editing and history.
+      const literal = /[\s():]/u.test(body) && !body.startsWith('"') ? JSON.stringify(body) : body;
+      const clause = value.slice(marker, named.open) + literal;
+      nativeGroups.push({ ...named, start: marker, ...(negated && { negationStart: start }), close, end: index });
+      const child = { inline: clause, start: marker, end: index };
+      return negated ? { op: "NOT", children: [child], start, end: index } : child;
+    }
     let ownField = field;
-    if (type) { index++; ownField = { type, marker, start, negated }; }
+    if (type) { index = named ? named.open : index + 1; ownField = { type, marker, start, negated }; }
     if (value[index] === "(" && (!type || ownField)) {
       if (++depth > 32) { fail("检索式嵌套过深"); index = value.length; return null; }
       index++; const open = index - 1;
       let node = expression(ownField, true);
       skip();
-      if (value[index] === ")") index++; else fail("请补全检索式中的括号");
+      const closed = value[index] === ")";
+      if (closed) index++; else fail("请补全检索式中的括号");
       depth--;
-      const close = index - 1;
-      if (ownField) scopes.push({ type: ownField.type, marker: ownField.marker, open, close, start: ownField.start, end: index });
+      const close = !closed && named && value[index - 1] !== ")" ? index : index - 1;
+      if (ownField) scopes.push({ type: ownField.type, marker: ownField.marker, open, close, start: ownField.start, end: index, ...(named && { named: true }) });
       if (!node && ownField) {
         const number = filters.length;
         filters.push({ ...ownField, value: "", join: "and", end: index, bodyStart: open + 1, bodyEnd: Math.max(open + 1, close), quoted: false, replaceStart: open + 1, replaceEnd: Math.max(open + 1, close) });
@@ -318,6 +357,7 @@ function parseStructuredInput(value, mode, caret, prefixes, { outline, current, 
     ...(current ? { current: true } : {}), ...(error ? { complete: false, error } : {}) };
   if (filters.some(filter => filter.type === "outline")) result.scopedOutline = true;
   if (filters.some(filter => filter.type === "tabs")) result.scopedTabs = true;
+  if (nativeGroups.length) result.nativeGroups = nativeGroups;
   if (activeFilter) Object.assign(result, { mode: modes[activeFilter.type], ...(!outline ? { kind: modes[activeFilter.type] } : {}), activeFilter });
   return result;
 }
@@ -325,28 +365,46 @@ function parseStructuredInput(value, mode, caret, prefixes, { outline, current, 
 export function pairLauncherInput(value, caret, inputType, prefixes = DEFAULT_PREFIXES, data = value[caret - 1]) {
   if (inputType !== "insertText" || !Number.isInteger(caret) || caret < 1 || data !== value[caret - 1]) return null;
   prefixes = syntax(prefixes); const marker = caret - 1;
+  const opening = data === "(";
+  if (opening && marker > 0 && (value[marker - 1] === ":" || markerType(value, marker - 1, prefixes))) {
+    // A pasted guide has no generated pair to adopt. Ask the grammar
+    // whether this is a shortcut, a named field, or a literal colon.
+    const paired = value.slice(0, caret) + ")" + value.slice(caret);
+    const query = parseLauncherInput(paired, "items", caret, prefixes);
+    if (query.scopes?.some(s => !s.named && s.marker === marker - 1 && s.open === marker)) {
+      return { value: paired, caret, explicitMarker: marker - 1 };
+    }
+    if (query.scopes?.some(s => s.named && s.open === marker) || query.nativeGroups?.some(s => s.open === marker)) {
+      return { value: paired, caret };
+    }
+    if (value[marker - 1] === ":") return null;
+  }
   const scope = value[marker] === prefixes.outline || marker === 0 && [prefixes.current, prefixes.fulltext, prefixes.tabs].includes(value[marker]);
-  if ((!markerType(value, marker, prefixes) && !scope) || value[caret] === "(") return null;
+  if (!opening && ((!markerType(value, marker, prefixes) && !scope) || value[caret] === "(")) return null;
   let quoted = false;
   for (let index = 0; index < marker; index++) {
     if (escapeAt(value, index, prefixes) !== null) { if (index + 1 === marker) return null; index++; }
     else if (value[index] === '"') quoted = !quoted;
   }
-  return quoted ? null : { value: value.slice(0, caret) + "()" + value.slice(caret), caret: caret + 1 };
+  if (quoted) return null;
+  if (opening) return { value: value.slice(0, caret) + ")" + value.slice(caret), caret };
+  return { value: value.slice(0, caret) + "()" + value.slice(caret), caret: caret + 1 };
 }
 
-export function removeLauncherFilter(value, filter, prefixes = DEFAULT_PREFIXES) {
-  const query = parseLauncherInput(value, "items", -1, prefixes);
+export function removeLauncherFilter(value, filter, prefixes = DEFAULT_PREFIXES, query = parseLauncherInput(value, "items", -1, prefixes)) {
   if (!query.queryTree) return null;
   const target = query.filters?.findIndex(entry => entry.start === filter.start);
   const literals = new Set(['\\', '"', "(", ")", ...Object.values(prefixes).filter(marker => !/\s/u.test(marker))]);
   const encode = (text, quoted) => quoted ? JSON.stringify(text) : [...text].map(char => literals.has(char) ? "\\" + char : char).join("");
   const serialize = node => {
+    if (node.inline) return query.nativeGroups?.some(s => s.start === node.start) ? value.slice(node.start, node.end) : node.inline;
     if (Object.hasOwn(node, "filterIndex")) {
       if (node.filterIndex === target) return "";
       const entry = query.filters[node.filterIndex];
       const text = encode(entry.value, entry.quoted);
-      return `${entry.negated ? "-" : ""}${prefixes[entry.type] || DEFAULT_PREFIXES[entry.type]}(${text})`;
+      const named = query.scopes?.find(s => s.named && s.marker === entry.marker);
+      const prefix = named ? value.slice(named.marker, named.open) : prefixes[entry.type] || DEFAULT_PREFIXES[entry.type];
+      return `${entry.negated ? "-" : ""}${prefix}(${text})`;
     }
     if (node.text !== undefined) return encode(node.text, node.quoted);
     const children = node.children.map(serialize).filter(Boolean);
@@ -358,7 +416,10 @@ export function removeLauncherFilter(value, filter, prefixes = DEFAULT_PREFIXES)
 }
 
 export function migrateLauncherPrefixes(value, before, after, onEdit) {
-  const query = parseLauncherInput(value, "items", -1, before), replacements = [...new Map((query.filters || []).map(filter => [filter.marker, after[filter.type]])).entries()];
+  const query = parseLauncherInput(value, "items", -1, before);
+  const named = new Set(query.scopes?.filter(s => s.named).map(s => s.marker));
+  const replacements = [...new Map((query.filters || []).filter(filter => !named.has(filter.marker))
+    .map(filter => [filter.marker, after[filter.type]])).entries()];
   if (query.current) replacements.push([0, after.current]);
   else if (query.kind === "outline" && value.startsWith(before.outline)) replacements.push([0, after.outline]);
   else if (value.startsWith(before.tabs)) replacements.push([0, after.tabs]);

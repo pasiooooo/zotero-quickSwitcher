@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { element as h, evidenceNode, highlightTextNodes, installStyle } from "./dom.mjs";
+import { element as h, childButton, evidenceNode, highlightTextNodes, installStyle } from "./dom.mjs";
 import { tokenize, normalize, ALL_FIELDS } from "./core.mjs";
-import { DEFAULT_PREFIXES, migrateLauncherPrefixes, parseLauncherInput } from "./launcher-query.mjs";
+import { DEFAULT_PREFIXES, migrateLauncherPrefixes } from "./launcher-query.mjs";
+import { parseSearchInput, usesMissingPDF } from "./inline-query.mjs";
 import { queryEvidenceSpec } from "./search.mjs";
 import { t } from "./i18n.mjs";
 import { SidebarHighlights } from "./sidebar-highlight.mjs";
@@ -88,7 +89,8 @@ export class NativeAdapter {
           const parsed = parser.parse(text);
           // A complete Zotero 11 condition, or a partially typed one such as
           // "by:", must retain Zotero's own parser, search mode and scope.
-          if (parsed.tree || parsed.text !== text.trim().replace(/\s+/gu, " ")) {
+          const combined = parseSearchInput(text, "items", -1, this.prefixSymbols);
+          if (!combined.queryTree && (parsed.tree || parsed.text !== text.trim().replace(/\s+/gu, " "))) {
             await this.runNativeSearch(() => original.apply(pane, args), !parsed.tree);
             return;
           }
@@ -102,6 +104,7 @@ export class NativeAdapter {
         if (this.nativeOnly()) return original.apply(this.pane, args);
       }, this.cleanups);
     }
+    this.installAdvancedBridge();
     if (typeof pane.clearQuicksearch === "function") {
       patch(pane, "clearQuicksearch", original => (...args) => {
         // ItemTree.selectItems can drop filters directly before it retries a
@@ -148,6 +151,48 @@ export class NativeAdapter {
     return this;
   }
   nativeOnly() { return this.closed || this.collectionChanging > 0 || this.view.collectionTreeRows?.some(row => row.isFeedsOrFeed?.()); }
+  installAdvancedBridge() {
+    const pane = this.pane;
+    if (!pane._buildSearchFromQuickSearch) return;
+    // Zotero reads the editable conditions synchronously, including when
+    // building the state of a different tab. Resolve QS selectors first.
+    let prepared;
+    patch(pane, "_buildSearchFromQuickSearch", original => (text, mode) => {
+      const spec = prepared || (this.active && this.currentSpec?.rawText === text && this.currentSpec);
+      if (!spec || !this.needsBridge(spec)) return original.call(pane, text, mode);
+      const libraryID = spec.scope.libraryID ?? this.context.libraryID;
+      // Zotero already carries the selected collection into the new view.
+      return this.app.search.buildSearch({ ...spec, scope: { type: "library", libraryID } }, libraryID);
+    }, this.cleanups);
+    for (const method of ["openAdvancedSearchFromQuickSearch", "openAdvancedSearchInNewTab", "openAdvancedSearchInNewWindow"]) {
+      if (typeof pane[method] !== "function") continue;
+      patch(pane, method, original => (text, ...args) => {
+        if (!text || this.nativeOnly()) return original.call(pane, text, ...args);
+        const active = this.active && this.currentSpec?.rawText === text && this.currentSpec;
+        const spec = active || this.spec(text);
+        if (!this.needsBridge(spec)) return original.call(pane, text, ...args);
+        const fail = error => { if (!this.closed) pane.setItemsPaneMessage(error.message); return false; };
+        if (usesMissingPDF(spec.queryTree)) return fail(new Error(t("无 PDF 条件无法在原生高级搜索中编辑")));
+        if (spec.filters?.some(f => f.type === "tabs" || f.type === "outline") || spec.outlineScope) {
+          return fail(new Error(t(spec.outlineScope || spec.filters?.some(f => f.type === "outline")
+            ? "PDF 大纲条件无法迁移到原生高级搜索" : "已打开标签页条件无法迁移到原生高级搜索")));
+        }
+        const version = this.queryVersion;
+        const open = ready => {
+          if (this.closed || this.win.closed || version !== this.queryVersion || this.win.ZoteroPane.libraryView !== pane) return false;
+          prepared = ready;
+          try { return original.call(pane, text, ...args); }
+          catch (error) { return fail(error); }
+          finally { prepared = null; }
+        };
+        if (active) return open(active);
+        return this.app.search.prepare(spec).then(open, fail);
+      }, this.cleanups);
+    }
+  }
+  needsBridge(spec) {
+    return !!(spec.filters?.length || spec.queryTree || spec.outlineScope);
+  }
   async restoreSearch() {
     // Zotero 11 restores rows directly, bypassing pane.search(). Re-evaluate
     // ordinary text only after the original selection and tree are ready.
@@ -218,7 +263,7 @@ export class NativeAdapter {
   }
   spec(text = "", mode = this.scope.value) {
     this.prefixSymbols = Object.fromEntries(Object.entries(DEFAULT_PREFIXES).map(([type, marker]) => [type, type === "tabs" ? marker : this.app.prefs.get(`${type}Prefix`) || marker]));
-    const query = parseLauncherInput(text, "items", -1, this.prefixSymbols);
+    const query = parseSearchInput(text, "items", -1, this.prefixSymbols);
     if (query.kind === "outline") return this.app.makeSpec(this.win, { text: query.text, rawText: text, outlineScope: { type: "all" }, filters: query.filters?.map(({ type, value, negated, join }) => ({ type, value, negated, join })) }, this.pane);
     const context = query.current ? this.app.plainContext(this.win, this.pane) : this.origin?.context || this.context;
     if (query.current) mode = "local";
@@ -243,7 +288,7 @@ export class NativeAdapter {
       itemIDs: this.selectedItems(true), scroll: this.view.tree?._jsWindow?.scrollOffset || 0,
       text: this.searchbox.value, advanced: this.userAdvanced, tags: this.view.collectionTreeRows?.[0]?.tags ? [...this.view.collectionTreeRows[0].tags] : [] };
   }
-  applyQuery(spec) {
+  applyQuery(spec, current = () => true) {
     if (spec.outlineScope) {
       const launcher = this.app.launcherFor(this.win); launcher.show("outline"); launcher.outlineContext = { type: "all" }; launcher.input.value = spec.rawText ?? spec.text; launcher.schedule(0);
       return Promise.resolve(false);
@@ -251,9 +296,9 @@ export class NativeAdapter {
     tokenize(spec.text);
     const version = ++this.queryVersion; this.version++;
     this.work = this.work.catch(error => this.app.logError(error)).then(async () => {
-      if (this.closed || version !== this.queryVersion) return false;
+      if (this.closed || version !== this.queryVersion || !current()) return false;
       spec = await this.app.search.prepare(spec);
-      if (this.closed || version !== this.queryVersion) return false;
+      if (this.closed || version !== this.queryVersion || !current()) return false;
       const rowIDs = spec.selectionIDs || (spec.scope.type === "all" ? this.app.search.libraries().filter(lib => lib.type !== "feed").map(lib => `L${lib.libraryID}`)
         : spec.scope.type === "collection" ? [`C${Zotero.Collections.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.collectionKey)}`]
         : spec.scope.type === "search" ? [`S${Zotero.Searches.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.searchKey)}`]
@@ -263,10 +308,10 @@ export class NativeAdapter {
       if (selected.sort().join() !== [...rowIDs].sort().join()) {
         if (spec.selectionIDs) return false;
         this.selectingRows = [...rowIDs].sort().join();
-        try { if (!await this.selectRows(rowIDs, version)) return false; }
+        try { if (!await this.selectRows(rowIDs, version, current)) return false; }
         finally { this.selectingRows = null; }
       }
-      if (version !== this.queryVersion || this.closed) return false;
+      if (version !== this.queryVersion || this.closed || !current()) return false;
       if (this.pane._quickSearchIsQuery) this.pane._quickSearchIsQuery = false;
       this.origin = origin;
       this.releaseRows(); this.currentSpec = structuredClone(spec); this.active = true; this.evidence.clear();
@@ -297,11 +342,11 @@ export class NativeAdapter {
     });
     return this.work;
   }
-  async selectRows(ids, version = this.queryVersion) {
+  async selectRows(ids, version = this.queryVersion, current = () => true) {
     for (const id of ids) {
       if (id.startsWith("L")) await this.pane.collectionsView.expandLibrary(Number(id.slice(1)));
       else if (id.startsWith("C")) await this.pane.collectionsView.expandToCollection(Number(id.slice(1)));
-      if (this.closed || version !== this.queryVersion) return false;
+      if (this.closed || version !== this.queryVersion || !current()) return false;
     }
     // Native selectByID keeps a multi-selection when the target row is already selected.
     if (this.pane.collectionsView.restoreSelection && (ids.length > 1 || this.pane.collectionsView.getSelectedRows().length > 1)) {
@@ -401,7 +446,9 @@ export class NativeAdapter {
     if (!item) return;
     const [entries, location] = await Promise.all([this.itemEvidence(item), this.app.locations.get(item)]);
     if (this.closed || version !== this.version || this.selectedItems()[0]?.id !== item.id) return;
-    this.detailBody.replaceChildren(...entries.map(entry => evidenceNode(this.doc, entry)));
+    const open = target => this.app.openChild(target, this.win, () => !this.closed && version === this.version && this.selectedItems()[0]?.id === item.id)
+      .catch(error => { if (!this.closed) this.pane.setItemsPaneMessage(error.message); });
+    this.detailBody.replaceChildren(...entries.map(entry => entry.target ? childButton(this.doc, entry, open) : evidenceNode(this.doc, entry)));
     if (!entries.length) this.detailBody.append(h(this.doc, "p", { l10n: { text: "满足当前高级条件或检索范围" } }));
     const paths = h(this.doc, "div", { class: "qs-preview-locations" });
     this.detailBody.append(paths);

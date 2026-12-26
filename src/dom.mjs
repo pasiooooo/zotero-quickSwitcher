@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { matchRanges } from "./core.mjs";
-import { localize, locale, itemTypeLabel } from "./i18n.mjs";
+import { localize, locale, itemTypeLabel, t } from "./i18n.mjs";
 
 export const HTML = "http://www.w3.org/1999/xhtml";
 
@@ -32,6 +32,7 @@ const icons = {
   citation: "M4 5h6v7H7c0 4-2 6-4 7M14 5h6v7h-3c0 4-2 6-4 7",
   settings: "m10 3-.7 3-2.1 1.2-2.9-.9-2 3.4 2.2 2.1v2.4l-2.2 2.1 2 3.4 2.9-.9 2.1 1.2.7 3h4l.7-3 2.1-1.2 2.9.9 2-3.4-2.2-2.1v-2.4l2.2-2.1-2-3.4-2.9.9L14.7 6 14 3h-4ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
   back: "m14 6-6 6 6 6",
+  pin: "M5 4h14M8 4l-1 8-3 2v1h16v-1l-3-2-1-8M12 15v6",
   commands: "m4 6 5 6-5 6M12 18h8M12 6h8",
   sync: "M20 10a8 8 0 0 0-14-5L3 8m0-5v5h5M4 14a8 8 0 0 0 14 5l3-3m0 5v-5h-5",
   link: "m9 15 6-6m-5-2 3-3a5 5 0 0 1 7 7l-3 3M7 10l-3 3a5 5 0 0 0 7 7l3-3",
@@ -135,6 +136,20 @@ export function evidenceNode(doc, evidence) {
   return row;
 }
 
+export function childButton(doc, hit, open) {
+  const target = hit.target;
+  const button = element(doc, "button", { type: "button", class: "qs-child-hit", "data-qs-child": target.id,
+    onclick: event => { event.stopPropagation(); open(target); } });
+  if (target.color && /^#[0-9a-f]{6}$/iu.test(target.color)) {
+    const dot = element(doc, "span", { class: "qs-hit-color", "aria-hidden": true });
+    dot.style.backgroundColor = target.color; button.append(dot);
+  }
+  const label = target.page ? t("批注 · 第 {page} 页", { page: target.page }) : t(hit.label);
+  button.append(evidenceNode(doc, { ...hit, label }));
+  for (const extra of hit.additional) button.append(evidenceNode(doc, extra));
+  return button;
+}
+
 const styleURL = `chrome://quickswitcher/content/style.css?runtime=${Date.now()}`;
 export function installStyle(doc, prefs) {
   let link = doc.getElementById("qs-style");
@@ -145,6 +160,12 @@ export function installStyle(doc, prefs) {
   if (link.href !== styleURL) link.href = styleURL;
   for (const node of doc.querySelectorAll(".qs-root,.qs-native-tools,.qs-native-details,.qs-prefs")) {
     node.setAttribute("lang", locale());
+    // All launcher pages share one viewport-relative width. Results, late
+    // metadata and previews should never move the search box sideways.
+    if (node.classList.contains("qs-root") && !node.classList.contains("qs-global")) {
+      node.style.setProperty("--qs-width", `${prefs.get("width")}vw`);
+      node.style.setProperty("--qs-height", `${prefs.get("height")}vh`);
+    }
     node.style.setProperty("--qs-font-size", `${prefs.get("fontSize")}px`);
     node.style.setProperty("--qs-highlight", prefs.get("highlightColor"));
     const theme = prefs.get("theme"), inherited = doc.defaultView?.getComputedStyle(doc.documentElement).colorScheme;

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { liveCreatorTable, searchWithCreators } from "./author-lookup.mjs";
 import { t, itemTypeLabel, typeLabels } from "./i18n.mjs";
 import { tokenize, normalize, matchRanges, rangeMatcher, makeSnippet, plainText, libraryKey, loadItemData, loadedItems, topItem } from "./core.mjs";
-import { authorMatches, groupAuthors } from "./authors.mjs";
+import { matchingAuthors, AuthorGroups } from "./authors.mjs";
 import { filterMatches } from "./filter-match.mjs";
 import { outlineMatches } from "./outline.mjs";
+import { addInline, usesMissingPDF, yearComparison } from "./inline-query.mjs";
+import { childHit, childPlan, matchingChildren } from "./child-hits.mjs";
 
 const labels = { title: "题名", creator: "作者", date: "年份", year: "年份", publicationTitle: "Publication", publisher: "Publisher", itemType: "条目类型", DOI: "DOI", citationKey: "引用键", tag: "标签", abstractNote: "摘要", note: "笔记", annotationText: "批注", annotationComment: "批注评论", fulltextContent: "全文" };
 const defaults = ["title", "creator", "date", "DOI", "citationKey", "tag", "abstractNote"];
@@ -27,6 +30,21 @@ function metadata(item) {
     itemIconType: item.isPDFAttachment?.() ? "attachmentPDF" : item.isEPUBAttachment?.() ? "attachmentEPUB" : itemType };
   return { ...values, normalized: Object.fromEntries(Object.entries(values).map(([field, text]) => [field, normalize(text)])),
     creatorDetails, creatorValues, authorValues: creatorDetails.filter(creator => creator.isAuthor).map(creator => creator.name), tagValues };
+}
+
+// A result level inside a group constrains one and the same descendant.
+// Only outer flags belong to the combined search.
+const searchFlags = new Set(["resultLevel", "recursive", "includeParents", "includeChildren", "includeParentsAndChildren", "noChildren", "deleted"]);
+export function splitNativeConditions(conditions = []) {
+  const flags = [], body = [];
+  let depth = 0;
+  for (const clause of conditions) {
+    if (clause.condition === "groupEnd" && --depth < 0) throw new Error(t("检索式结构无效"));
+    (!depth && searchFlags.has(clause.condition) ? flags : body).push(clause);
+    if (clause.condition === "groupStart") depth++;
+  }
+  if (depth) throw new Error(t("检索式结构无效"));
+  return { flags, body };
 }
 
 function addGroup(search, join, addChildren) {
@@ -62,7 +80,16 @@ function addFilterLeaf(search, { join, conditions }) {
   addGroup(search, "any", () => { block(); addGroup(search, "all", () => addFalse(search)); });
 }
 
+function yearRange(filter) {
+  return filter.type === "year" && !filter.quoted && !filter.ref && yearComparison(filter.value, filter.negated);
+}
+
 function filterLeaf(filter, libraryID) {
+    if (!filter.negated && filter[liveCreatorTable]) {
+      return { join: "all", conditions: [{ condition: "tempTable", operator: "is", value: filter[liveCreatorTable] }] };
+    }
+    const comparison = yearRange(filter);
+    if (comparison) return comparison;
     if (filter.type === "tag" && !tagGlob(filter)) {
       const exact = !!(filter.ref || filter.quoted);
       if (!exact && /^\*+$/u.test(filter.value)) return { join: "all", conditions: [{ condition: "numTags", operator: filter.negated ? "is" : "isGreaterThan", value: "0" }] };
@@ -106,6 +133,8 @@ function validateQueryTree(tree, filters = [], depth = 0, count = { value: 0 }) 
     if (!["AND", "OR", "NOT"].includes(tree.op) || !Array.isArray(tree.children) || !tree.children.length
       || tree.op === "NOT" && tree.children.length !== 1) throw new Error(t("检索式结构无效"));
     for (const child of tree.children) validateQueryTree(child, filters, depth + 1, count);
+  } else if (Object.hasOwn(tree, "inline")) {
+    if (typeof tree.inline !== "string" || !tree.inline.trim() || tree.inline.length > 2048) throw new Error(t("检索式结构无效"));
   } else if (Object.hasOwn(tree, "filterIndex")) {
     if (!Number.isInteger(tree.filterIndex) || tree.filterIndex < 0 || tree.filterIndex >= filters.length) throw new Error(t("检索式结构无效"));
   } else if (typeof tree.text !== "string" || !tree.text.trim() || tree.text.length > 2048
@@ -119,6 +148,7 @@ function addQueryTree(search, tree, spec, negated = false) {
     if (tree.children.length === 1) return addQueryTree(search, tree.children[0], spec, negated);
     return addGroup(search, op === "OR" ? "any" : "all", () => tree.children.forEach(child => addQueryTree(search, child, spec, negated)));
   }
+  if (tree.inline) return addInline(search, tree.inline, negated);
   if (Object.hasOwn(tree, "filterIndex")) {
     const filter = spec.resolvedFilters[tree.filterIndex], leaf = filterLeaf({ ...filter, negated: !!filter.negated !== negated }, search.libraryID);
     if (typeof leaf !== "boolean") addFilterLeaf(search, leaf);
@@ -138,7 +168,25 @@ export function queryEvidenceSpec(spec) {
     nativeConditions: [...(spec.nativeConditions || []), ...conditions] };
 }
 
+// Zotero runs plugin code and input events on the same thread. Cold
+// metadata reads and pinyin generation must leave time for both typing
+// and cancellation, without putting a timer on every small result page.
+async function processRows(rows, visit, current) {
+  let start = Date.now();
+  for (let i = 0; i < rows.length; i++) {
+    const task = visit(rows[i]);
+    if (task) await task;
+    if ((i + 1) % 128 || !current || i + 1 === rows.length || Date.now() - start < 7) continue;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!current()) return false;
+    start = Date.now();
+  }
+  return true;
+}
+
 export class SearchService {
+  childMatches = new WeakMap();
+  evidencePlans = new WeakMap();
   constructor(prefs, { onInvalidate = () => {}, directories = async () => [], outlines = async () => ({ rows: [] }), tabs = async () => [] } = {}) {
     this.prefs = prefs; this.onInvalidate = onInvalidate; this.directories = directories; this.outlines = outlines; this.tabs = tabs; this.metadataCache = new Map();
     this.authorGeneration = 0; this.filterGeneration = 0; this.authorCache = null; this.authorPending = null; this.fieldCache = new Map();
@@ -148,10 +196,19 @@ export class SearchService {
       if (["item", "group", "feed", "feedItem"].includes(type)) { this.authorGeneration++; this.authorCache = null; this.fieldCache.clear(); }
       else if (type === "item-tag" || type === "tag") this.fieldCache.delete("tag");
       this.filterGeneration++;
+      this.lastResolution = null;
       this.onInvalidate(type, ids);
     } }, ["item", "item-tag", "tag", "file", "collection-item", "collection", "search", "group", "feed", "feedItem"]);
   }
-  destroy() { Zotero.Notifier.unregisterObserver(this.observer); this.metadataCache.clear(); this.authorGeneration++; this.filterGeneration++; this.authorCache = null; this.fieldCache.clear(); }
+  async destroy() {
+    this.destroyed = true;
+    this.lastResolution = null;
+    Zotero.Notifier.unregisterObserver(this.observer); this.metadataCache.clear(); this.authorGeneration++; this.filterGeneration++; this.authorCache = null; this.fieldCache.clear();
+    if (this.pdfView) {
+      await this.pdfView;
+      await Zotero.DB.queryAsync("DROP VIEW IF EXISTS temp.qsWithoutPDF");
+    }
+  }
   libraries() {
     return Zotero.Libraries.getAll().filter(lib => ["user", "group", "feed"].includes(lib.libraryType)).map(lib => ({ libraryID: lib.libraryID, key: libraryKey(lib.libraryID), name: lib.name, type: lib.libraryType }));
   }
@@ -163,6 +220,7 @@ export class SearchService {
       scope: this.prefs.get("defaultScope") === "all" ? { type: "all" } : { type: "library", libraryID: libID }, ...overrides };
   }
   async allAuthorRows() {
+    if (this.destroyed) return [];
     if (this.authorCache) return this.authorCache;
     const generation = this.authorGeneration;
     if (!this.authorPending || this.authorPending.generation !== generation) {
@@ -175,8 +233,12 @@ export class SearchService {
           WHERE I.libraryID IN (${libraries.map(() => "?").join(",")})
           AND I.itemID NOT IN (SELECT itemID FROM deletedItems)
           GROUP BY C.firstName, C.lastName, C.fieldMode, I.libraryID`, libraries);
-        // Zotero database rows are proxies; copy only the selected columns before caching them.
-        return groupAuthors(records.map(record => ({ firstName: record.firstName, lastName: record.lastName, fieldMode: record.fieldMode, libraryID: record.libraryID, count: record.count })));
+        if (generation !== this.authorGeneration) return [];
+        // Keep DB proxies out of the index, and never publish half a generation.
+        const groups = new AuthorGroups();
+        const complete = await processRows(records, row => groups.add({ firstName: row.firstName, lastName: row.lastName,
+          fieldMode: row.fieldMode, libraryID: row.libraryID, count: row.count }), () => generation === this.authorGeneration);
+        return complete ? groups.rows() : [];
       })();
       this.authorPending = pending;
     }
@@ -190,9 +252,7 @@ export class SearchService {
   async authorRows(text = "") {
     const rows = await this.allAuthorRows();
     if (!text.trim()) return rows;
-    const exact = [], partial = [];
-    for (const row of rows) if (authorMatches(row, text)) (authorMatches(row, text, { exact: true }) ? exact : partial).push(row);
-    return [...exact, ...partial];
+    return matchingAuthors(rows, text, { rank: true });
   }
   async fieldRows(type, text = "") {
     if (!fieldTypes.includes(type)) throw new Error(t("未知快捷筛选字段"));
@@ -237,6 +297,17 @@ export class SearchService {
   async prepare(spec) {
     if (spec.queryError) throw new Error(t(spec.queryError));
     if (spec.queryTree) validateQueryTree(spec.queryTree, spec.filters);
+    if (usesMissingPDF(spec.queryTree)) {
+      // A negative fileTypeID finds a non-PDF attachment. Even owners with
+      // both HTML and PDF would match. Instead exclude owners of any live
+      // PDF using a read-only, connection-local view, with no ID snapshots.
+      this.pdfView ||= Zotero.DB.queryAsync(`CREATE TEMP VIEW IF NOT EXISTS qsWithoutPDF AS
+        SELECT itemID AS id FROM items WHERE itemID NOT IN (
+          SELECT COALESCE(parentItemID, itemID) FROM itemAttachments
+          WHERE contentType='application/pdf' AND itemID NOT IN (SELECT itemID FROM deletedItems)
+        )`).catch(error => { this.pdfView = null; throw error; });
+      await this.pdfView;
+    }
     if (!spec.filters?.length) return spec;
     if (spec.filters.length > 64 || spec.filters.some(filter => !["author", "directory", ...fieldTypes, "outline", "tabs"].includes(filter.type)
       || typeof filter.value !== "string" || ![undefined, "and", "or"].includes(filter.join)
@@ -248,13 +319,22 @@ export class SearchService {
           && filter.ref?.kind === previous.ref?.kind && filter.ref?.libraryID === previous.ref?.libraryID && filter.ref?.key === previous.ref?.key && filter.ref?.field === previous.ref?.field;
       })) return spec;
     const generation = this.filterGeneration;
+    // Only metadata-backed filters survive a change to the free-text suffix.
+    // Directories, open tabs, and outlines have independent lifetimes.
+    const reusable = spec.filters.every(filter => filter.type === "author" || fieldTypes.includes(filter.type));
+    const key = reusable && JSON.stringify(spec.filters);
+    if (key && this.lastResolution?.key === key && this.lastResolution.generation === generation) {
+      const filters = this.lastResolution.filters || this.lastResolution.weak?.deref();
+      if (filters) return { ...spec, resolvedFilters: filters, filterGeneration: generation };
+    }
     const [authors, directories, outline, tabs] = await Promise.all([
       spec.filters.some(filter => filter.type === "author" && (filter.ref || !/^\*+$/u.test(filter.value.trim()))) ? this.allAuthorRows() : [],
       spec.filters.some(filter => filter.type === "directory") ? this.directories().then(rows => rows.filter(row => !(row.kind === "search" && row.libraryID === spec.scope.libraryID && row.key === spec.excludeSearch))) : [],
       spec.filters.some(filter => filter.type === "outline") ? this.outlines(spec) : null,
       spec.filters.some(filter => filter.type === "tabs") ? this.tabs(spec) : [],
     ]);
-    const fieldRows = new Map(await Promise.all([...new Set(spec.filters.filter(filter => fieldTypes.includes(filter.type) && (filter.type !== "tag" || tagGlob(filter))).map(filter => filter.type))].map(async type => [type, await this.fieldRows(type)])));
+    const lookups = spec.filters.filter(filter => fieldTypes.includes(filter.type) && !yearRange(filter) && (filter.type !== "tag" || tagGlob(filter)));
+    const fieldRows = new Map(await Promise.all([...new Set(lookups.map(filter => filter.type))].map(async type => [type, await this.fieldRows(type)])));
     if (generation !== this.filterGeneration) return this.prepare({ ...spec, resolvedFilters: undefined });
     const resolvedFilters = spec.filters.map(filter => {
       let matches;
@@ -267,10 +347,10 @@ export class SearchService {
           : outlineMatches(row, text)).map(row => ({ kind: "outline", itemID: row.itemID, libraryID: row.libraryID, attachmentID: row.attachmentID, key: row.outlineKey, title: row.title, path: [...row.parents, row.title].join(" › ") }));
       } else if (filter.type === "author") {
         if (!filter.ref && !filter.quoted && /^\*+$/u.test(filter.value.trim())) return { ...filter, matches: [], allAuthors: true };
-        matches = authors.filter(row => filter.ref ? filter.ref.kind === "author" && row.key === filter.ref.key : authorMatches(row, filter.value, { exact: !!filter.quoted })).flatMap(row => row.records)
+        matches = matchingAuthors(authors, filter.value, filter).flatMap(row => row.records)
           .map(record => ({ ...record, name: [record.firstName, record.lastName].filter(Boolean).join(" ").trim() }));
       } else if (fieldTypes.includes(filter.type)) {
-        if (filter.type === "tag" && !tagGlob(filter)) return { ...filter, matches: [] };
+        if (yearRange(filter) || filter.type === "tag" && !tagGlob(filter)) return { ...filter, matches: [] };
         if (filter.type === "venue" && !filter.ref && !filter.quoted && /^\*+$/u.test(filter.value.trim())) return { ...filter, matches: [], allValues: true };
         matches = fieldRows.get(filter.type).filter(row => filter.ref ? row.kind === filter.ref.kind && row.key === filter.ref.key && (!filter.ref.field || row.field === filter.ref.field)
           : filterMatches(row.title, filter.value, { exact: !!filter.quoted }) || filter.type === "type" && filterMatches(row.key, filter.value, { exact: !!filter.quoted })).flatMap(row => row.records.map(record => ({ ...record, key: row.key, title: row.title })));
@@ -283,6 +363,13 @@ export class SearchService {
       }
       return { ...filter, matches };
     });
+    if (key) {
+      const bounded = resolvedFilters.reduce((n, filter) => n + filter.matches.length, 0) <= 4096;
+      // A large name set should outlive a keystroke only while a live
+      // search still needs it. Never pin it for the lifetime of Zotero.
+      this.lastResolution = bounded ? { key, generation, filters: resolvedFilters }
+        : typeof WeakRef === "function" ? { key, generation, weak: new WeakRef(resolvedFilters) } : null;
+    }
     return { ...spec, resolvedFilters, filterGeneration: generation, ...(outline ? { outlineProgress: { completed: outline.completed, documents: outline.documents, pending: outline.pending } } : {}) };
   }
   buildSearch(spec, libraryID) {
@@ -292,13 +379,19 @@ export class SearchService {
     const targetLibrary = libraryID ?? (spec.scope.type === "all" ? null : (spec.scope.libraryID || Zotero.Libraries.userLibraryID));
     if (targetLibrary !== null) search.libraryID = targetLibrary;
     if (spec.filters?.length && (!spec.resolvedFilters || search.libraryID === null && spec.filters.some(filter => filter.type === "directory"))) throw new Error(t("请先解析筛选条件并指定文库"));
+    const { flags, body } = splitNativeConditions(spec.nativeConditions || []);
+    const add = c => search.addCondition(c.condition, c.operator, c.value);
+    if (body.length && !spec.text && !spec.queryTree && !spec.filters?.length && ["library", "all"].includes(spec.scope.type)) {
+      spec.nativeConditions.forEach(add);
+      if (!flags.some(c => c.condition === "resultLevel")) search.addCondition("resultLevel", "item", "");
+      return search;
+    }
     search.addCondition("joinMode", "all", "");
-    if (spec.nativeConditions?.length) {
-      const flags = new Set(["resultLevel", "recursive", "includeParents", "includeChildren", "includeParentsAndChildren", "noChildren", "deleted"]);
+    flags.forEach(add);
+    if (body.length) {
       search.addCondition("groupStart", "true", "");
-      for (const c of spec.nativeConditions) if (!flags.has(c.condition)) search.addCondition(c.condition, c.operator, c.value);
+      body.forEach(add);
       search.addCondition("groupEnd", "true", "");
-      for (const c of spec.nativeConditions) if (flags.has(c.condition)) search.addCondition(c.condition, c.operator, c.value);
     }
     if (spec.queryTree?.op === "AND") for (const child of spec.queryTree.children) addQueryTree(search, child, spec);
     else if (spec.queryTree) addQueryTree(search, spec.queryTree, spec);
@@ -317,7 +410,7 @@ export class SearchService {
       if (spec.resolvedFilters.some(filter => filter.type === "directory" && filter.matches.some(match => match.kind === "collection"))
         && (spec.recursive ?? spec.scope.recursive ?? this.prefs?.get("recursive")) !== false) search.addCondition("recursive", "true", "");
     }
-    if (!spec.nativeConditions?.some(c => c.condition === "resultLevel")) search.addCondition("resultLevel", "item", "");
+    if (!flags.some(c => c.condition === "resultLevel")) search.addCondition("resultLevel", "item", "");
     if (spec.scope.type === "collection" && spec.scope.collectionKey) {
       search.addCondition("collection", "is", spec.scope.collectionKey);
       if (spec.scope.recursive !== false) search.addCondition("recursive", "true", "");
@@ -332,8 +425,7 @@ export class SearchService {
     const value = metadata(item);
     this.metadataCache.set(item.id, value); return value;
   }
-  result(item, spec, terms = tokenize(spec.text).map(normalize), data = this.metadataCache.get(item.id), options) {
-    if (!data) return this.getMetadata(item, options).then(value => this.result(item, spec, terms, value));
+  score(data, terms) {
     let score = 0;
     for (const q of terms) {
       if (data.normalized.title === q) score += 100;
@@ -345,13 +437,35 @@ export class SearchService {
       if (data.normalized.tag.includes(q)) score += 15;
       if (data.normalized.abstractNote.includes(q)) score += 5;
     }
+    return score;
+  }
+  result(item, spec, terms = tokenize(spec.text).map(normalize), data = this.metadataCache.get(item.id), options) {
+    if (!data) return this.getMetadata(item, options).then(value => this.result(item, spec, terms, value));
+    const score = options?.score ?? this.score(data, terms);
     const kind = item.isNote?.() ? "note" : item.isAttachment?.() ? "attachment" : "item";
     return { id: item.id, itemID: item.id, key: item.key, libraryID: item.libraryID, kind,
-      title: data.title, authors: data.creator, creatorDetails: data.creatorDetails, year: data.date, citationKey: data.citationKey, itemType: data.itemType, itemIconType: data.itemIconType, publicationTitle: data.publicationTitle, publisher: data.publisher, tags: item.getTags?.().map(t => t.tag) || [], abstract: data.abstractNote, score,
+      title: data.title, authors: data.creator, creatorDetails: data.creatorDetails, year: data.date, citationKey: data.citationKey, itemType: data.itemType, itemIconType: data.itemIconType, publicationTitle: data.publicationTitle, publisher: data.publisher, tags: data.tagValues || [], abstract: data.abstractNote, score,
       evidence: [] };
   }
   metadataEvidence(data, itemID, spec) {
-    const conditions = [...(spec.nativeConditions || []), ...tokenize(spec.text).flatMap(value => (spec.fields || defaults).map(field => ({ condition: field, operator: "contains", value })))];
+    // A broad creator filter may describe thousands of exact names. Only
+    // compare names present in this row. The native tree stays intact for
+    // child matching, advanced editing and saved searches.
+    let native = spec.nativeConditions || [];
+    if (native.length >= 64) {
+      const indexes = this.creatorIndexes ||= new WeakMap();
+      if (!indexes.has(native)) {
+        const creators = new Map(), rest = [];
+        for (const c of native) {
+          if (c.condition === "creator" && c.operator === "is") creators.set(normalize(c.value), c);
+          else rest.push(c);
+        }
+        indexes.set(native, { creators, rest });
+      }
+      const { creators, rest } = indexes.get(native);
+      native = rest.concat((data.creatorValues || [data.creator || ""]).map(name => creators.get(normalize(name))).filter(Boolean));
+    }
+    const conditions = [...native, ...tokenize(spec.text).flatMap(value => (spec.fields || defaults).map(field => ({ condition: field, operator: "contains", value })))];
     for (const filter of spec.resolvedFilters || []) if (filter.type === "tag") conditions.push(...(filterLeaf(filter, spec.scope?.libraryID).conditions || []));
     const byField = new Map();
     for (const condition of conditions) {
@@ -399,7 +513,9 @@ export class SearchService {
         continue;
       }
       if (filter.type !== "author") continue;
-      const names = new Set(filter.matches.map(match => match.name));
+      const sets = this.matchedAuthorNames ||= new WeakMap();
+      if (!sets.has(filter)) sets.set(filter, new Set(filter.matches.map(match => match.name)));
+      const names = sets.get(filter);
       const matched = (data.creatorValues || []).filter(name => filter.allAuthors || names.has(name));
       if (!filter.negated && matched.length) {
         if (!byField.has("creator")) byField.set("creator", { field: "creator", label: labels.creator, text: data.creator, ranges: [], sourceItemID: itemID });
@@ -410,12 +526,22 @@ export class SearchService {
     }
     return [...byField.values()].map(e => ({ ...e, ranges: e.ranges.sort((a, b) => a.start - b.start), snippet: makeSnippet(e.text, e.ranges) }));
   }
-  async search(spec, { limit, recent = [] } = {}) {
+  evidencePlan(spec) {
+    if (!spec.queryTree) return spec;
+    const plans = this.evidencePlans ||= new WeakMap();
+    if (!plans.has(spec)) plans.set(spec, queryEvidenceSpec(spec));
+    return plans.get(spec);
+  }
+  async search(spec, { limit, recent = [], current } = {}) {
     spec = await this.prepare(spec);
+    if (current && !current()) return;
+    const run = libraryID => searchWithCreators(spec, libraryID, plan => this.buildSearch(plan, libraryID).search());
     const ids = spec.scope.type === "all" && spec.filters?.length
-      ? [...new Set((await Promise.all(this.libraries().map(lib => this.buildSearch(spec, lib.libraryID).search()))).flat())]
-      : await this.buildSearch(spec).search();
+      ? [...new Set((await Promise.all(this.libraries().map(lib => run(lib.libraryID)))).flat())]
+      : await run(spec.scope.type === "all" ? null : spec.scope.libraryID);
+    if (current && !current()) return;
     const candidates = await Zotero.Items.getAsync(ids);
+    if (current && !current()) return;
     const libraries = new Set(this.libraries().map(lib => lib.libraryID));
     const tops = new Map(), includeNotes = spec.sources?.notes || spec.nativeConditions
       || spec.resolvedFilters?.some(filter => filter.type === "type" && !filter.negated && filter.matches.some(match => match.value === "note"));
@@ -426,23 +552,55 @@ export class SearchService {
     }
     const terms = tokenize(spec.text).map(normalize);
     if (limit === 0) return { results: [], itemIDs: [...tops.keys()], total: tops.size, warnings: [] };
-    // Primary data is enough to resolve parents. Load result fields once, only for surviving tops.
-    const items = await loadItemData([...tops.values()]), options = { loaded: true };
-    let results = items.map(item => this.result(item, spec, terms, undefined, options));
-    if (results.some(result => typeof result.then === "function")) results = await Promise.all(results);
-    results.sort((a, b) => b.score - a.score || (recent.includes(a.id) ? recent.indexOf(a.id) : Infinity) - (recent.includes(b.id) ? recent.indexOf(b.id) : Infinity) || a.title.localeCompare(b.title));
-    const visible = results.slice(0, limit);
-    const evidenceSpec = queryEvidenceSpec(spec);
-    for (const result of visible) result.evidence = this.metadataEvidence(this.metadataCache.get(result.id), result.id, evidenceSpec);
-    return { results: visible, itemIDs: results.map(result => result.itemID), total: results.length, warnings: spec.sources?.fulltext ? ["全文仅覆盖 Zotero 已索引的内容"] : [], outlineProgress: spec.outlineProgress };
+    // Rank on cached metadata. Materialize full rows (and read their
+    // tags, evidence and attachment state) only for the visible page.
+    const ranked = [], cold = [];
+    for (const item of tops.values()) {
+      const entry = { item, data: this.metadataCache.get(item.id) };
+      if (!entry.data) cold.push(entry);
+      ranked.push(entry);
+    }
+    if (cold.length) {
+      await loadItemData(cold.map(entry => entry.item));
+      if (current && !current()) return;
+      if (!await processRows(cold, async entry => {
+        entry.data = await this.getMetadata(entry.item, { loaded: true });
+      }, current)) return;
+    }
+    if (current && !current()) return;
+    const recency = new Map();
+    for (let i = recent.length - 1; i >= 0; i--) recency.set(recent[i], i);
+    for (const entry of ranked) {
+      entry.score = terms.length ? this.score(entry.data, terms) : 0;
+      entry.recent = recency.get(entry.item.id) ?? Infinity;
+    }
+    ranked.sort((a, b) => b.score - a.score || a.recent - b.recent || a.data.title.localeCompare(b.data.title));
+    const evidenceSpec = this.evidencePlan(spec);
+    const visible = ranked.slice(0, limit).map(({ item, data, score }) => {
+      const result = this.result(item, spec, terms, data, { score });
+      result.evidence = this.metadataEvidence(data, result.id, evidenceSpec);
+      return result;
+    });
+    return { results: visible, itemIDs: ranked.map(row => row.item.id), total: ranked.length, warnings: spec.sources?.fulltext ? ["全文仅覆盖 Zotero 已索引的内容"] : [], outlineProgress: spec.outlineProgress };
+  }
+  childrenFor(spec, conditions, level) {
+    let entry = this.childMatches.get(spec);
+    if (!entry || entry.generation !== this.filterGeneration) {
+      entry = { generation: this.filterGeneration };
+      this.childMatches.set(spec, entry);
+    }
+    return entry[level] ||= matchingChildren(childPlan(conditions, level), level,
+      spec.scope?.type === "all" ? null : spec.scope?.libraryID);
   }
   async evidenceForItem(item, spec) {
     spec = await this.prepare(spec);
-    spec = queryEvidenceSpec(spec);
+    const prepared = spec;
+    spec = this.evidencePlan(spec);
     item = await topItem(item);
     const data = { ...await this.getMetadata(item), itemTypeID: item.itemTypeID };
-    for (const condition of spec.nativeConditions || []) {
-      const id = Zotero.ItemFields?.getID(condition.condition);
+    const fieldNames = new Set((spec.nativeConditions || []).map(condition => condition.condition));
+    for (const name of fieldNames) {
+      const id = Zotero.ItemFields?.getID(name);
       if (!id || !Zotero.ItemFields.getFieldIDFromTypeAndBase(item.itemTypeID, id)) continue;
       const baseID = Zotero.ItemFields.getBaseIDFromTypeAndField(item.itemTypeID, id), field = Zotero.ItemFields.getName(baseID || id);
       if (!Object.hasOwn(data, field)) data[field] = plainText(item.getField(field, false, true) || "");
@@ -466,15 +624,27 @@ export class SearchService {
       const ranges = matches.flatMap(condition => find(condition.value)).sort((a, b) => a.start - b.start);
       if (ranges.length) evidence.push({ field, label: labels[field], text, ranges, snippet: makeSnippet(text, ranges), sourceItemID });
     };
-    if (conditions.some(c => c.condition === "note")) {
+    if (conditions.some(c => c.condition === "note" || c.condition === "numNotes" || c.value === "note" || c.operator === "note")) {
       const notes = item.isNote?.() ? [item] : await loadedItems(item.getNotes?.() || [], ["note"]);
-      for (const note of notes) { await note.loadAllData?.(); add("note", plainText(note.getNote()), note.id); }
+      if (notes.length) {
+        const matches = await this.childrenFor(prepared, spec.nativeConditions || [], "note");
+        for (const note of notes) {
+          const hit = childHit(note, "note", conditions, matches);
+          if (hit) evidence.push(hit);
+        }
+      }
     }
-    if (attachments.length && conditions.some(c => c.condition.startsWith("annotation"))) {
+    if (attachments.length && conditions.some(c => c.condition.startsWith("annotation") || c.condition === "numAnnotations" || c.value === "annotation" || c.operator === "annotation")) {
       const placeholders = attachments.map(() => "?").join(",");
       const ids = await Zotero.DB.columnQueryAsync(`SELECT itemID FROM itemAnnotations WHERE parentItemID IN (${placeholders})`, attachments.map(a => a.id));
       const annotations = await loadedItems(ids, ["annotation"]);
-      for (const annotation of annotations) { add("annotationText", plainText(annotation.annotationText), annotation.id); add("annotationComment", plainText(annotation.annotationComment), annotation.id); }
+      if (annotations.length) {
+        const matches = await this.childrenFor(prepared, spec.nativeConditions || [], "annotation");
+        for (const annotation of annotations) {
+          const hit = childHit(annotation, "annotation", conditions, matches);
+          if (hit) evidence.push(hit);
+        }
+      }
     }
     if (conditions.some(c => c.condition === "fulltextContent")) {
       for (const attachment of attachments) {

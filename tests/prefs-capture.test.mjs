@@ -12,18 +12,47 @@ async function settings(t, isMac) {
   return fixture;
 }
 
-test("the settings header keeps a single, working language menu above all six panels", t => {
+test("General owns appearance, WebDAV and file actions while the language menu stays in the header", t => {
   const { root, field, all, fire, app } = preferenceFixture(t);
   const [header] = root.querySelectorAll("header"), language = field("language");
   assert.deepEqual(all().filter(node => node.dataset.pref === "language"), [language]);
   assert.ok(header.querySelectorAll("menulist").includes(language));
   assert.equal(language.getAttribute("native"), "true");
   const tabs = all().filter(node => node.getAttribute("role") === "tab");
-  assert.equal(tabs.length, 6);
+  assert.deepEqual(tabs.map(tab => tab.id), ["qs-tab-general", "qs-tab-search", "qs-tab-citations", "qs-tab-switch", "qs-tab-commands"]);
+  const general = all().find(node => node.id === "qs-pref-general");
+  assert.equal(general.hidden, false);
+  for (const name of ["theme", "width", "preview", "syncEnabled", "davURL", "davUsername"]) assert.ok(general.contains(field(name)));
+  const tools = root.querySelectorAll(".qs-pref-actions");
+  assert.equal(tools.length, 1);
+  assert.equal(tools[0].querySelectorAll("button").length, 3);
+  assert.ok(general.contains(tools[0]));
   fire(tabs.at(-1), "click");
+  assert.equal(general.hidden, true);
   language.value = "en-US"; fire(language, "command");
   assert.equal(app.prefs.get("language"), "en-US");
   assert.equal(tabs.at(-1).getAttribute("aria-selected"), "true");
+});
+
+test("workspace management has an independent local shortcut only on supported clients", async t => {
+  const f = preferenceFixture(t);
+  assert.equal(f.field("workspaceShortcut"), undefined);
+  await f.root.qsFlushCredential(true);
+  f.win.Zotero_Tabs = { addLibraryTab() {} };
+  Zotero.getMainWindow = () => f.win;
+  renderPreferences(f.win, f.app);
+  const input = f.field("workspaceShortcut");
+  assert.equal(input.value, "Alt+Shift+;");
+  f.fire(input, "click");
+  f.press(input, { key: ";", code: "Semicolon", altKey: true });
+  assert.equal(input.dataset.recording, "true");
+  f.press(input, { key: "w", code: "KeyW", altKey: true });
+  assert.equal(f.app.prefs.get("workspaceShortcut"), "Alt+W");
+  assert.equal(f.app.prefs.get("tabsPrefix"), ";");
+  assert.throws(() => f.app.prefs.set("tabsShortcut", "Alt+W"), /重复/);
+  f.fire(input, "click"); f.press(input, { key: "Backspace" });
+  assert.equal(f.app.prefs.get("workspaceShortcut"), "");
+  assert.equal(f.app.prefs.get("tabsShortcut"), "Alt+;");
 });
 
 test("settings tabs pair names with panels and move keyboard focus with selection", t => {

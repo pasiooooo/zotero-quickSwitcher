@@ -150,6 +150,7 @@ function validate(node, parentPositive = false, parentNonYear = false) {
 }
 
 function queryNode(node, filters, outline = false, negated = false, textTag = "TS") {
+  if (node.inline) return clause("ZOTERO_CONDITION", [node.inline], { local: true, negated });
   if (node.filterIndex !== undefined) {
     const filter = filters[node.filterIndex];
     return filter ? filterNode({ ...filter, negated: !!filter.negated !== negated }, filter.resolved) : null;

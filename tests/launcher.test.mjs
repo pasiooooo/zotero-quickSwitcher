@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseLauncherInput, replaceLauncherFilter } from "../src/launcher-query.mjs";
 import { ALL_FIELDS } from "../src/core.mjs";
 import { Launcher } from "../src/launcher.mjs";
+import { installStyle } from "../src/dom.mjs";
 import { groupAuthors } from "../src/authors.mjs";
 import { buildOutlineTree } from "../src/outline-tree.mjs";
 import { Prefs } from "../src/prefs.mjs";
@@ -275,7 +276,7 @@ function collectionPopup(t, { fail } = {}) {
   view.openRevision = view.revision = 1; view.inputShell = { dataset: {} };
   view.root = new UINode(view.doc, "html"); view.root.hidden = false;
   view.body = new UINode(view.doc, "html"); view.dialog = new UINode(view.doc, "html");
-  view.win = { clearTimeout() {} }; view.updatePreview = async () => {}; view.resizeToContent = () => {};
+  view.win = { clearTimeout() {} }; view.updatePreview = async () => {};
   view.app.prefs.set = (key, value) => savedPrefs.set(key, value); view.app.logError = () => {};
   view.app.directoryStart = async () => ({ kind: "collection", libraryID: 7, key: "COREAlpha" });
   const directory = (collectionID, parent, libraryID = 7, kind = "collection") => ({ kind, collectionID, libraryID, key: `CORE${parent}`,
@@ -355,7 +356,7 @@ test("year, author and path hovers stay silent while toolbar descriptions remain
   const view = uiPopup(), row = { kind: "item", title: "Fault transfer", year: "2024", authors: "Ada",
     creatorDetails: [{ name: "Ada", start: 0, end: 3 }],
     evidence: [{ field: "date", ranges: [{ start: 0, end: 4 }] }, { field: "creator", ranges: [{ start: 0, end: 3 }] }] };
-  view.rows = [row]; view.select = () => {}; view.resizeToContent = () => {}; view.renderRows(0);
+  view.rows = [row]; view.select = () => {}; view.renderRows(0);
   const title = descendants(view.list).find(node => node.className === "qs-result-title");
   assert.equal(title.getAttribute("title"), undefined, "The year must not inherit the item title tooltip");
   assert.equal(descendants(title).find(node => node.className === "qs-title-text").getAttribute("title"), row.title);
@@ -577,7 +578,7 @@ test("empty picker caches use the visible rows for both select-all and deselect-
 
 test("result years and selection checkboxes share the title tail in that order", () => {
   const view = uiPopup(); view.rows = [{ kind: "item", title: "A title", year: "2020" }]; view.rowNodes = []; view.picked = new Map();
-  view.resizeToContent = () => {}; view.select = index => { view.selected = index; };
+  view.select = index => { view.selected = index; };
   view.renderRows(0);
   const row = view.rowNodes[0], nodes = descendants(row);
   for (const node of nodes) node.querySelector = selector => {
@@ -1170,7 +1171,7 @@ test("library path clicks preserve unbound filters and distinguish libraries wit
 
 test("row repaints beneath a stationary pointer preserve the keyboard selection while pointer movement selects", () => {
   for (const mode of ["items", "tabs", "directories", "authors", "years", "venues", "types", "tags"]) {
-    const view = uiPopup(); view.mode = mode; view.inputMode = mode; view.resizeToContent = () => {};
+    const view = uiPopup(); view.mode = mode; view.inputMode = mode;
     const kind = mode === "directories" ? "collection" : mode === "authors" ? "author" : mode === "years" ? "year" : mode === "venues" ? "venue" : mode === "types" ? "type" : mode === "tags" ? "tag" : mode === "tabs" ? "tab" : "item";
     view.rows = ["First", "Second"].map((title, index) => ({ kind, title, key: kind === "type" ? "journalArticle" : String(index), libraryID: 7, path: `Library › ${title}`, pathSegments: ["Library", title], pathKeys: ["u", String(index)], count: 1 }));
     view.selected = 1; view.select = index => { view.selected = index; };
@@ -1262,101 +1263,42 @@ test("Enter on an inline author or year button stays with native button activati
   assert.equal(activated, false); assert.equal(prevented, false);
 });
 
-test("panel adaptation includes metadata and preview within window-relative maxima and updates saved ratios", () => {
-  const view = popup(), values = new Map(), prefs = { width: 60, height: 80, fontSize: 14 };
-  view.app.prefs.get = key => prefs[key]; view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  let canvases = 0;
-  view.doc = { createElementNS() { canvases++; return { getContext: () => ({ measureText: text => ({ width: text.length * 7 }) }) }; } };
-  view.win = { innerWidth: 1800, innerHeight: 1000, getComputedStyle: () => ({ fontFamily: "sans-serif" }) }; view.root = {}; view.preview = { hidden: true };
-  view.rows = [{ title: "Short", authors: "A. Researcher", year: "2020" }]; view.selected = 0;
-  view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "520px");
-  view.preview.hidden = false; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-  view.preview.hidden = true; view.input.value = '@("Long Author") !("Publication name with enough text to expand the query") ';
-  view.resizeToContent(); assert.equal(values.get("--qs-content-width"), Math.min(1080, view.input.value.length * 7 + 70) + "px");
-  view.input.value = ""; view.preview.hidden = false;
-  view.rows[0].authors = "Full author ".repeat(40); view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "1080px");
-  prefs.width = 40; prefs.height = 50; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "720px"); assert.equal(values.get("--qs-width"), "720px"); assert.equal(values.get("--qs-height"), "500px");
-  view.win.innerWidth = 560; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "224px"); assert.equal(canvases, 1);
+function styledWindow(extra = []) {
+  const classes = new Set(["qs-root", ...extra]), values = new Map();
+  const root = { classList: { contains: key => classes.has(key) }, dataset: {}, setAttribute() {}, style: { setProperty: (name, value) => values.set(name, value) } };
+  const doc = {
+    getElementById: () => ({}), querySelectorAll: () => [root],
+    createElementNS: () => assert.fail("Sizing a launcher must not require a measurement canvas")
+  };
+  const prefs = { width: 62, height: 80, fontSize: 14 };
+  const apply = () => installStyle(doc, { get: key => prefs[key] });
+  return { apply, values, prefs };
+}
+
+test("panel size is known before the first results and follows the current viewport", () => {
+  const { apply, values } = styledWindow();
+  apply();
+  assert.equal(values.get("--qs-width"), "62vw");
+  assert.equal(values.get("--qs-height"), "80vh");
 });
 
-test("commands and expanded advanced search use configured width while global windows stay freely sized", () => {
-  const view = popup(), values = new Map(), prefs = { width: 62, height: 80 };
-  view.app.prefs.get = key => prefs[key]; view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  view.doc = { createElementNS: () => { throw new Error("Fixed modes should not measure text"); } };
-  view.win = { innerWidth: 1600, innerHeight: 1000 }; view.root = { classList: { contains: () => false } };
-  view.switchMode = "commands"; view.resizeToContent();
-  assert.equal(values.get("--qs-content-width"), "992px"); assert.equal(values.get("--qs-height"), "800px");
-  view.switchMode = null; view.advanced.hidden = false; prefs.width = 70; view.resizeToContent();
-  assert.equal(values.get("--qs-content-width"), "1120px");
-  values.clear(); view.root.classList.contains = () => true; view.win.innerWidth = 850; view.resizeToContent();
-  assert.equal(values.size, 0, "No proportional resizing inside a manually sized global window");
+test("panel sizing updates saved ratios and ignores font and result metrics", () => {
+  const { apply, values, prefs } = styledWindow();
+  apply();
+  prefs.width = 40; prefs.height = 50; apply();
+  assert.equal(values.get("--qs-width"), "40vw");
+  assert.equal(values.get("--qs-height"), "50vh");
+  prefs.fontSize = 22; apply();
+  assert.equal(values.get("--qs-width"), "40vw");
+  assert.equal(values.get("--qs-font-size"), "22px");
 });
 
-test("outline opening width stays fixed across paging, filtering, selection and preview updates", () => {
-  const view = popup(), values = new Map(), prefs = { width: 80, height: 80, fontSize: 14 };
-  view.app.prefs.get = key => prefs[key]; view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  let measures = 0;
-  view.doc = { createElementNS: () => ({ getContext: () => ({ measureText: text => { measures++; return { width: text.length * 7 }; } }) }) };
-  view.win = { innerWidth: 1800, getComputedStyle: () => ({ fontFamily: "sans-serif" }) }; view.root = {}; view.preview = { hidden: true };
-  view.inputMode = view.mode = "outline"; view.ready = false; view.rows = []; view.resizeToContent();
-  assert.equal(view.outlineSize, undefined); view.ready = true;
-  view.rows = [{ title: "Short heading", authors: "A. Researcher", year: "2024" }]; view.selected = 0; view.resizeToContent();
-  assert.equal(values.get("--qs-content-width"), "520px"); const afterOpening = measures;
-  view.rows.push({ title: "A much longer title ".repeat(30), authors: "Full author ".repeat(40) }); view.selected = 1;
-  view.input.value = "Longer query ".repeat(30); view.resizeToContent();
-  assert.equal(values.get("--qs-content-width"), "520px"); assert.equal(measures, afterOpening);
-  view.preview.hidden = false; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-  view.selected = 0; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-  view.preview.hidden = true; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "520px");
-});
-
-test("locked outline sizing follows viewport and maximum changes, and resets after leaving the mode or closing", () => {
-  const view = popup(), values = new Map(), prefs = { width: 70, height: 80, fontSize: 14 };
-  view.app.prefs.get = key => prefs[key]; view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  view.doc = { createElementNS: () => ({ getContext: () => ({ measureText: text => ({ width: text.length * 7 }) }) }) };
-  view.win = { innerWidth: 1800, getComputedStyle: () => ({ fontFamily: "sans-serif" }), clearTimeout() {} }; view.root = {}; view.preview = { hidden: true };
-  view.inputMode = view.mode = "outline"; view.rows = [{ title: "Long heading ".repeat(9) }]; view.selected = 0; view.resizeToContent();
-  const opened = values.get("--qs-content-width"); assert.notEqual(opened, "520px");
-  view.win.innerWidth = 560; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "392px");
-  view.win.innerWidth = 1800; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), opened);
-  prefs.width = 30; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "540px");
-  prefs.width = 70; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), opened);
-  view.inputMode = view.mode = "items"; view.input.value = ""; view.rows = [{ title: "Short" }]; view.resizeToContent();
-  assert.equal(view.outlineSize, null); assert.equal(values.get("--qs-content-width"), "520px");
-  view.inputMode = view.mode = "outline"; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "520px");
-  view.app.prefs.set = () => {}; Launcher.prototype.hide.call(view); assert.equal(view.outlineSize, null);
-});
-
-test("an empty ready outline keeps its opening width when indexing later supplies matches", () => {
-  const view = popup(), values = new Map();
-  view.app.prefs.get = key => ({ width: 80, height: 80, fontSize: 14 })[key];
-  view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  view.doc = { createElementNS: () => ({ getContext: () => ({ measureText: text => ({ width: text.length * 7 }) }) }) };
-  view.win = { innerWidth: 1800, getComputedStyle: () => ({ fontFamily: "sans-serif" }) }; view.root = {}; view.preview = { hidden: true };
-  view.inputMode = view.mode = "outline"; view.ready = true; view.rows = []; view.resizeToContent();
-  assert.deepEqual(view.outlineSize, { base: 520, preview: 320 });
-  view.rows = [{ title: "A much longer heading ".repeat(30) }]; view.selected = 0; view.resizeToContent();
-  assert.equal(values.get("--qs-content-width"), "520px");
-  view.preview.hidden = false; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-});
-
-test("field candidates keep the opening width when paging changes the selected preview", () => {
-  const view = popup(), values = new Map(), prefs = { width: 80, height: 80, fontSize: 14 };
-  view.app.prefs.get = key => prefs[key];
-  view.dialog = { style: { setProperty: (name, value) => values.set(name, value) } };
-  view.doc = { createElementNS: () => ({ getContext: () => ({ measureText: text => ({ width: text.length * 7 }) }) }) };
-  view.win = { innerWidth: 1800, innerHeight: 1000, getComputedStyle: () => ({ fontFamily: "sans-serif" }) };
-  view.root = {}; view.preview = { hidden: false }; view.ready = true;
-  for (const mode of ["authors", "years", "venues", "types", "directories"]) {
-    view.mode = mode; view.rows = [{ title: "Short" }]; view.selected = 0;
-    view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-    view.rows.push({ title: "A much longer candidate ".repeat(30) }); view.selected = 1;
-    view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "840px");
-    prefs.width = 30; view.resizeToContent(); assert.equal(values.get("--qs-content-width"), "540px");
-    prefs.width = 80;
-  }
-  view.mode = "items"; view.rows = [{ title: "Short" }]; view.selected = 0;
-  view.resizeToContent(); assert.equal(view.pickerSize, null);
+test("global windows remain freely sized and never inherit in-window panel bounds", () => {
+  const { apply, values } = styledWindow(["qs-global"]);
+  apply();
+  assert.equal(values.has("--qs-width"), false);
+  assert.equal(values.has("--qs-height"), false);
+  assert.equal(values.get("--qs-font-size"), "14px");
 });
 
 test("WoS summary preserves actual OR branches, includes the draft, and retains directory editing through Alt", () => {
@@ -1451,6 +1393,72 @@ test("saved-search current scope resolves its organized full path and ignores st
   releases[1]([{ kind: "search", libraryID: 7, key: "SEARCH01", path: "Library › New parent › Saved" }]); await new Promise(setImmediate);
   releases[0]([{ kind: "search", libraryID: 7, key: "SEARCH01", path: "Library › Old parent › Saved" }]); await new Promise(setImmediate);
   assert.equal(view.scopeChip.title, "Library › New parent › Saved");
+});
+
+test("picker Tab replaces only the active operand, keeps a stable binding and does not query authors twice", async () => {
+  const view = uiPopup();
+  view.revision = 3; view.mode = "authors";
+  view.completions = new UINode(view.doc, "html");
+  view.completions.querySelectorAll = () => view.completions.children.slice(1);
+  const names = ["Core1", "Core2", "Core3", "Core4", "Core5"];
+  const people = groupAuthors(names.map(lastName => ({ lastName, fieldMode: 1, libraryID: 7 })));
+  const text = "fault @(Other OR Cor) year:(2020)";
+  view.input.value = text; view.input.setSelectionRange(text.indexOf(")"), text.indexOf(")"));
+  view.inputScopes = new InputScopes(text);
+  let reads = 0;
+  view.app.search = { authorRows: async value => { reads++; assert.equal(value, "Cor"); return people; } };
+  view.renderFilterSummary = () => {};
+  view.renderRows = () => {};
+  await view.run();
+  assert.equal(view.rows.length, 5);
+  assert.equal(view.suggestion.choices.length, 3);
+  assert.equal(view.completions.hidden, false);
+  const press = (key, options = {}) => {
+    const event = { key, target: view.input, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...options };
+    view.keydown(event);
+    return !!event.prevented;
+  };
+  assert.equal(press("Tab", { isComposing: true }), false);
+  assert.equal(press("ArrowLeft", { altKey: true }), true);
+  assert.equal(view.suggestion.index, 2);
+  assert.equal(view.selected, 2);
+  view.select(1);
+  assert.equal(view.suggestion.index, 1);
+  assert.equal(press("ArrowRight", { altKey: true }), true);
+  assert.equal(press("Tab"), true);
+  assert.equal(view.input.value, 'fault @(Other OR "Core3") year:(2020)');
+  assert.equal(view.input.selectionEnd, view.input.value.indexOf("year:"));
+  assert.equal(view.filterBindings.get("author:Core3").key, people[2].key);
+  assert.equal(reads, 1);
+});
+
+test("picker completions leave manual edits, wildcards and empty scopes alone", () => {
+  const view = uiPopup(); view.completions = new UINode(view.doc, "html");
+  for (const [text, at, expected] of [["@()", 2, false], ["@(段)", 3, true], ["@(段?)", 4, false],
+    ["@(Li*)", 5, false], ["@(Long)", 4, false], ['@("Li")', 5, false], ["@(Li )", 5, false],
+    ["tag:(Met)", 8, true], ["@(So) year:(2020)", 4, true]]) {
+    view.input.value = text; view.input.setSelectionRange(at, at);
+    assert.equal(view.canCompletePicker(view.query()), expected, text);
+    view.input.setSelectionRange(at - 1, at);
+    assert.equal(view.canCompletePicker(view.query()), false);
+  }
+});
+
+test("a late author lookup cannot complete an edit that has since changed", async () => {
+  const view = uiPopup(); view.revision = 1; view.ready = false;
+  view.completions = new UINode(view.doc, "html");
+  view.input.value = "@(Old)"; view.input.setSelectionRange(5, 5);
+  view.inputScopes = new InputScopes(view.input.value);
+  let resolve;
+  view.app.search = { authorRows: () => new Promise(done => { resolve = done; }) };
+  const running = view.run();
+  view.keydown({ key: "Tab", target: view.input, preventDefault() {}, stopPropagation() {} });
+  assert.equal(view.pendingTab.revision, 1);
+  view.input.value = "@(New)"; view.revision++; view.clearSuggestions();
+  resolve(groupAuthors([{ lastName: "Older", libraryID: 7 }]));
+  await running;
+  assert.equal(view.input.value, "@(New)");
+  assert.equal(view.pendingTab, null); assert.equal(view.suggestion, null);
 });
 
 test("author suggestions remove duplicate displayed names and highlight actual names for pinyin matches", () => {
@@ -1951,7 +1959,7 @@ test("PDF preview refreshes preserve the mounted container; only a different tar
     [o, { outlineKey: "2" }], [tab, { tabID: "b" }], [tab, { win: {} }], [{ ...tab, kind: "reader", reader: {} }, { reader: {} }]]) {
     const view = uiPopup(), pane = view.preview;
     view.win = { document: view.doc, clearTimeout }; view.revision = 1; pane.hidden = false;
-    view.body = view.dialog = new UINode(view.doc, "html"); view.queueFill = view.resizeToContent = () => {};
+    view.body = view.dialog = new UINode(view.doc, "html"); view.queueFill = () => {};
     const mount = node => {
       node.parentNode = pane;
       node.remove = () => { pane.children = pane.children.filter(n => n !== node); node.parentNode = null; };

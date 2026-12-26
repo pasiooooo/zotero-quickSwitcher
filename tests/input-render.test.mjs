@@ -64,6 +64,30 @@ test("scope rendering preserves nested automatic boundaries and does not color q
   assert.equal(quoted.inputShell.dataset.scoped, "false");
 });
 
+test("one typed opening displays both delimiters while an untouched shortcut keeps its compact style", () => {
+  const count = (view, cls) => descendants(view.scopeText).filter(node => node.className === cls).length;
+  const view = viewFor("@()", 2);
+  view.inputScopes.add(0);
+  view.renderInputScopes();
+  assert.equal(count(view, "qs-virtual-boundary"), 2);
+  view.inputScopes.beforeEdit("insertText", 2, 2);
+  view.inputScopes.sync("@(()");
+  const pair = view.inputScopes.openExplicit(3);
+  view.inputScopes.sync(pair.value);
+  view.renderInputScopes();
+  assert.equal(count(view, "qs-manual-boundary"), 2);
+  assert.equal(count(view, "qs-virtual-boundary"), 0);
+  assert.equal(view.scopeText.textContent, "@()");
+  for (const text of ["()", "by:()", 'by:("Ada)', "tag:(new york)", "by:((Ada OR Bob))", "((Alpha OR Beta))"]) {
+    const typed = viewFor(text, text.indexOf(")"));
+    typed.renderInputScopes();
+    assert.equal(typed.scopeText.textContent, text);
+    assert.equal(count(typed, "qs-manual-boundary"), text.match(/[()]/gu).length, text);
+    assert.equal(count(typed, "qs-virtual-boundary"), 0, text);
+    assert.equal(markers(typed).length, 0, text);
+  }
+});
+
 test("directly adjacent scope guides keep their independent markers and complete display text", () => {
   const typed = "@(A):", paired = pairLauncherInput(typed, typed.length, "insertText");
   const view = viewFor(paired.value, paired.caret);
@@ -79,7 +103,8 @@ test("directly adjacent scope guides keep their independent markers and complete
 test("input and overlay share fonts and measured marker slots with reserved comfortable space", () => {
   const css = readFileSync(new URL("../addon/content/style.css", import.meta.url), "utf8");
   const rule = selector => css.match(new RegExp("^" + selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&") + " \\{([^}]*)\\}", "mu"))?.[1];
-  assert.match(rule(".qs-searchline"), /--qs-input-font:[^;]*monospace/u);
+  assert.match(rule(".qs-searchline"), /--qs-input-font:[^;]*system-ui, sans-serif/u);
+  assert.match(rule(".qs-input-shell :is(.qs-input,.qs-input-scope-layer)"), /font-kerning: none; font-variant-ligatures: none/u);
   for (const selector of [".qs-root .qs-input", ".qs-input-scope-layer"]) assert.match(rule(selector), /font-family: var\(--qs-input-font\)/u);
   assert.match(rule(".qs-input-scope-layer"), /pointer-events: none/u);
   const marker = rule('.qs-input-shell[data-scoped="true"] .qs-scope-marker');
