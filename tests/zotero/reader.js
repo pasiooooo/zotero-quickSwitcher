@@ -375,6 +375,20 @@ async function checkReader({ app, win, report, stage, check, until, delay, lib, 
     Zotero.Reader.getByTabID(tabs.selectedID), "second reader in correct window");
   await secondReader._initPromise;
   check(!pane.libraryView && secondReader._window === other, "PDF open preserves reader-only window");
+  await stage("collection Ctrl+Enter from a reader-only window");
+  const readerCount = tabs._tabs.length, sourceID = win.Zotero_Tabs.selectedID;
+  sw.showSwitch("directories");
+  const targetIndex = () => sw.rows.findIndex(row => row.collectionID === b.id);
+  await until(() => sw.ready && targetIndex() >= 0, "reader collection list");
+  sw.select(targetIndex());
+  key(sw.input, "Enter", { ctrlKey: true });
+  await until(() => !sw.isOpen && tabs.selectedIsLibrary, "reader opens a library tab");
+  const openedID = tabs.selectedID;
+  await verify(pane.libraryView, "C" + b.id, [beta], "reader collection tab");
+  check(tabs._tabs.length === readerCount + 1 && win.Zotero_Tabs.selectedID === sourceID,
+    "reader gains exactly one tab in its own window");
+  tabs.select(secondReader.tabID); tabs.close(openedID);
+  await until(() => !pane.libraryView && !entry.views.size, "reader-only state restored");
   await stage("create library on demand");
   check(await directory(b, other), "navigate from reader-only window");
   check(tabs.selectedIsLibrary && entry.views.size === 1 && pane.libraryView === app.nativeFor(other).pane, "one library created on demand");

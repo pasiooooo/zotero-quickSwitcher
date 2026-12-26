@@ -73,7 +73,52 @@ test("default chords separate the three switchers and leave command palette uncl
   assert.equal(matchesShortcut(event, DEFAULTS.directoryShortcut, true), true); assert.equal(shortcutFromEvent(event, true), "Alt+/");
 });
 
-test("Enter and Shift+Enter dispatch only the current switcher's action and keep failed switches open", async () => {
+test("collection Enter shortcuts use the owning window, support remapping and leave the filing picker alone", async t => {
+  const previous = globalThis.Zotero;
+  globalThis.Zotero = { isMac: false };
+  t.after(() => { globalThis.Zotero = previous; });
+  const actions = structuredClone(DEFAULTS.actions), calls = [], win = { Zotero_Tabs: { addLibraryTab() {} } };
+  const rows = ["C", "S"].map(key => ({ key, kind: key === "C" ? "collection" : "search", libraryID: 1 }));
+  const view = Object.assign(Object.create(Launcher.prototype), {
+    switchMode: "directories", mode: "directories", isOpen: true, ready: true, win, input: { value: "" },
+    spec: () => ({}), rows, selected: 0, hide() { this.isOpen = false; }, message() {},
+    chooseNewCollection() { calls.push("create"); },
+    app: {
+      prefs: { get: name => name === "actions" ? actions : undefined }, mainWindowFor: owner => owner,
+      async openDirectories(owner, chosen, type, current) {
+        calls.push([owner === win, chosen.map(row => row.key), type, current(), view.allowOutsideFocus]);
+        return true;
+      },
+      parentDirectory: async () => ({ key: "PARENT" }), selectDirectory: async row => { calls.push(row.key); return true; },
+    },
+  });
+  const press = async modifiers => {
+    view.isOpen = true;
+    view.keydown({ key: "Enter", target: view.input, preventDefault() {}, ...modifiers });
+    await new Promise(setImmediate);
+  };
+  await press({}); await press({ shiftKey: true }); await press({ ctrlKey: true });
+  assert.deepEqual(calls.splice(0), ["C", [true, ["C"], "window", true, true], [true, ["C"], "tab", true, true]]);
+  Zotero.isMac = true;
+  view.picked = new Map(rows.map(row => [row.key, row]));
+  await press({ metaKey: true }); await press({ shiftKey: true });
+  assert.deepEqual(calls.splice(0), [[true, ["C", "S"], "tab", true, true], [true, ["C", "S"], "window", true, true]]);
+  view.picked.clear();
+  actions.directories = { enter: "newTab", shift: "parent", ctrl: "", alt: "newWindow" };
+  await press({}); await press({ shiftKey: true }); await press({ altKey: true }); await press({ metaKey: true });
+  assert.deepEqual(calls.splice(0), [[true, ["C"], "tab", true, true], "PARENT", [true, ["C"], "window", true, true]]);
+  assert.equal(view.isOpen, true);
+  view.collectionPicker = { libraryID: 1 };
+  await press({ metaKey: true }); assert.deepEqual(calls.splice(0), ["create"]);
+  view.collectionPicker = null;
+  let release;
+  view.app.openDirectories = () => new Promise(resolve => { calls.push("pending"); release = resolve; });
+  await press({}); await press({});
+  assert.deepEqual(calls, ["pending"]); release(false); await new Promise(setImmediate);
+  assert.ok(view.isOpen && !view.actionRunning && !view.allowOutsideFocus);
+});
+
+test("plain and alternate activation dispatch only the current switcher's action and keep failed switches open", async () => {
   const previous = globalThis.Zotero; globalThis.Zotero = { isMac: false };
   try {
     for (const mode of ["tabs", "outline", "directories"]) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { t } from "./i18n.mjs";
 import { UUID, compareVersions } from "./core.mjs";
-import { CONFIG_GROUPS, migrateInputGroup, validatePreference, linkModePrefixes } from "./prefs.mjs";
+import { CONFIG_GROUPS, migrateInputGroup, validatePreference, linkModePrefixes, legacyDirectoryActions, upgradeDirectoryActions } from "./prefs.mjs";
 import { profileJSONStore } from "./layout.mjs";
 
 export const MAX_CONFIG_BYTES = 256 * 1024;
@@ -36,6 +36,11 @@ export function parseConfig(text) {
   if (!citations || typeof citations !== "object" || Array.isArray(citations) || Object.keys(citations).some(group => !citationGroups.has(group))) throw new Error(t("同步配置记录无效"));
   const size = Object.hasOwn(value, "citationFontSizeRecord") ? { citationFontSize: value.citationFontSizeRecord } : {};
   const records = mergeRecords(value.records, citations, size);
+  if (records.actions) {
+    const actions = records.actions.values.actions;
+    const directories = Object.hasOwn(value, "directoryActions") ? value.directoryActions : upgradeDirectoryActions(actions.directories);
+    records.actions.values.actions = validatePreference("actions", { ...actions, directories });
+  }
   if (Object.values(records).some(record => record.version.clock > value.clock)) throw new Error(t("同步配置逻辑版本无效"));
   return { schemaVersion: 1, deviceID: value.deviceID, clock: value.clock, records, dirty: !!value.dirty };
 }
@@ -63,7 +68,12 @@ export class ConfigStore {
     // Versions 0.2.9–0.2.11 only accept citationFont inside citationRecords.
     const { citationFontSize, ...otherRecords } = records, base = {}, citations = {};
     for (const [group, record] of Object.entries(otherRecords)) (citationGroups.has(group) ? citations : base)[group] = structuredClone(record);
+    // Through 1.0.0 an unknown action invalidates the whole sync file.
+    // Carry the real mapping alongside the compatible copy, at the same clock.
+    const directoryActions = base.actions?.values.actions.directories;
+    if (directoryActions) base.actions.values.actions.directories = legacyDirectoryActions(directoryActions);
     return { schemaVersion: 1, deviceID: this.deviceID, clock, records: base, ...(Object.keys(citations).length ? { citationRecords: citations } : {}),
+      ...(directoryActions ? { directoryActions } : {}),
       ...(citationFontSize ? { citationFontSizeRecord: structuredClone(citationFontSize) } : {}), dirty };
   }
   transact(operation) { this.work = this.work.catch(() => {}).then(operation); return this.work; }

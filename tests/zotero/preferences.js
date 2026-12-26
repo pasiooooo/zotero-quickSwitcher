@@ -24,6 +24,16 @@ async function checkPreferences({ app, win, report, stage, check, until, delay }
     if (lang === "auto") prefs.resizeBy(800 - root.clientWidth, 200);
     app.prefs.set("language", lang);
     await delay(80);
+    const menu = key => root.querySelector('[data-qs-action="directories.' + key + '"]');
+    const shift = menu("shift"), ctrl = menu("ctrl");
+    check(shift.value === (QA.modern ? "newWindow" : "parent") && ctrl.value === (QA.modern ? "newTab" : "none") &&
+      !!ctrl.querySelector('[value="newTab"]') === QA.modern && !!shift.querySelector('[value="newWindow"]') === QA.modern &&
+      shift.querySelector('[value="parent"]'), lang + " collection action menus");
+    if (QA.modern && lang !== "auto") {
+      const labels = [shift, ctrl].map(m => m.selectedItem.getAttribute("label"));
+      check(labels.join("/") === (lang === "zh-CN" ? "在新窗口打开/在新标签页打开" : "Open in New Window/Open in New Tab"),
+        lang + " collection labels " + labels.join("/"));
+    }
     for (const tab of tabs) {
       tab.click();
       const panel = doc.getElementById(tab.getAttribute("aria-controls"));

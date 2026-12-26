@@ -1,5 +1,22 @@
 # Quick Switcher 与 Zotero 10、11 兼容性复测
 
+## 1.0.1
+
+2026-12-27，在 Windows 上，用隔离配置、合成文献和离线 PDF 检查 [1.0.1 安装包](https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v1.0.1/zotero-quickswitcher-1.0.1.xpi)。SHA-256 为 `782210cff0cd772d7758c6c9207805205a88349f12e28bc79d0a6c59c126bea9`。`npm run verify` 通过语法和清单检查、644 项 Node 测试及构建。
+
+| 客户端 | 构建 | 全新安装 | 从 1.0.0 免重启升级 | 中、英文插件描述专项 |
+| --- | --- | --- | --- | --- |
+| Zotero 11.0 | 20261221185920 | 565 项 | 568 项 | 各 18 项 |
+| Zotero 10.0.11 | 20261216210303 | 259 项 | 262 项 | 各 18 项 |
+
+- Zotero 11 通过 Gecko 键盘事件检查目录切换器的 `Enter`、`Shift+Enter` 和 `Ctrl+Enter`。单选和多选均核对窗口数、标签页数、激活顺序、目录和条目 ID。原标签页保留 `Delta` 搜索词和筛选结果。另测了保存搜索、RSS、只有阅读器的窗口，以及多选中有目录已删除的情况。
+- Zotero 10 保留 `Shift+Enter` 进入上级目录的默认行为，`Ctrl+Enter` 默认留空。两版均核对中英文设置和升级后其他模式的自定义键位。
+- 使用下方的 1.0.0 正式包原地升级。离线交叉检查两个版本的设置解析器，覆盖 625 种新版和 81 种旧版目录键位组合。未连接实际 WebDAV 服务，macOS 的 `Cmd+Enter` 只做了模拟按键测试。
+
+另用 Gecko 发送 `Alt+/` 和回车组合键，验证中文界面下的默认动作，以及从 1.0.0 升级后保留自定义的「上级目录」和「进入目录」动作。
+
+表中八轮测试均正常退出，无插件错误。插件描述专项中的 `getTabForBrowser` 异常在无插件对照中也能复现。另做了目录变动对照，在原版 Zotero 11、1.0.0 和 1.0.1 中创建临时目录都会清空当前快速搜索。因此先准备好已删除目录的测试数据，再设置原标签页的筛选条件。
+
 ## 1.0.0
 
 2026-12-26，在 Windows 以独立配置、合成文献和离线 PDF 复测。`npm run verify` 通过语法与清单检查、641 项 Node 测试和构建。下表 8 轮客户端测试和另 7 轮输入与界面专项均安装同一份 [1.0.0 安装包](https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v1.0.0/zotero-quickswitcher-1.0.0.xpi)，SHA-256 为 `153169e61c4ab4387209e7c2016ad063f84f0d1e534f1daf36f18b3d6b7cc4ad`。

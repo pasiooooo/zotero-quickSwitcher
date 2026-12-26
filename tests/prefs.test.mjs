@@ -119,6 +119,28 @@ test("Enter actions accept blanks and repeats per mode, reject foreign actions, 
   } finally { delete globalThis.Zotero; }
 });
 
+test("1.0.1 migrates only the old collection defaults once without rewriting prefixes or other actions", () => {
+  const original = { enter: "open", shift: "parent", ctrl: "", alt: "" };
+  for (const directories of [original, { ...original, ctrl: "parent" }, { ...original, shift: "" }]) {
+    const values = storage(), prefs = new Prefs();
+    try {
+      const actions = structuredClone(DEFAULTS.actions);
+      actions.items.alt = "citation"; actions.directories = directories;
+      values.set("quickswitcher.inputSchemaVersion", 6);
+      values.set("quickswitcher.actions", JSON.stringify(actions));
+      values.set("quickswitcher.lastQuery", "@(Lee) /Core");
+      prefs.migrateInputSettings();
+      assert.deepEqual(prefs.get("actions"), { ...actions, directories: directories === original ?
+        { enter: "open", shift: "newWindow", ctrl: "newTab", alt: "" } : directories });
+      assert.equal(prefs.get("lastQuery"), "@(Lee) /Core");
+      assert.ok(!values.has("quickswitcher.directoryShortcut"));
+      prefs.set("actions", { ...actions, directories: original });
+      assert.equal(new Prefs().migrateInputSettings(), false);
+      assert.deepEqual(prefs.get("actions").directories, original);
+    } finally { delete globalThis.Zotero; }
+  }
+});
+
 test("the global shortcut can be disabled, rejects unusable keys and stays on this device", () => {
   storage(); const prefs = new Prefs();
   try {

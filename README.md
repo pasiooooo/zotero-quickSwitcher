@@ -1,6 +1,6 @@
 # Zotero Quick Switcher
 
-[中文](#readme-zh) · [English](#readme-en) · [下载 1.0.0 / Download 1.0.0 (.xpi)][xpi] · [更新记录 / Release notes][releases]
+[中文](#readme-zh) · [English](#readme-en) · [下载 1.0.1 / Download 1.0.1 (.xpi)][xpi] · [更新记录 / Release notes][releases]
 
 <a id="readme-zh"></a>
 
@@ -10,7 +10,7 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 
 [安装与升级](#install-zh) · [快速上手](#start-zh) · [检索语法](#syntax-zh) · [窗口与工作空间](#windows-zh) · [设置与同步](#sync-zh) · [开发](#dev-zh)
 
-**1.0.0 新用法**　在 Zotero 11 中，按 `Alt+O` 输入 [`by:Olson year:2025`](#fields-zh) 按作者和年份查文献，或输入 [`color:blue`](#hits-zh) 直接查看蓝色批注。要保留这一组窗口和阅读进度，按 [`Alt+Shift+;`](#windows-zh) 保存工作空间。
+**1.0.1 目录切换**　在 Zotero 11 中按 `Alt+/`，选中目录后按 `Shift+Enter` 在新窗口打开，按 `Ctrl/Cmd+Enter` 在当前窗口的新标签页打开。原标签页会保留搜索词和结果。
 
 ![检索 canopy 并限定 2025 年，三篇论文中已勾选前两篇。第三篇同时属于「树冠测绘」和「组会讨论」。](docs/demo/search-zh.png)
 
@@ -33,9 +33,9 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 
 ### 安装与升级
 
-**Quick Switcher 1.0.0** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。原生字段检索、跨窗口操作和工作空间需要 Zotero 11。Zotero 10 可继续使用 `@`、`#`、`:` 等[引导符](#syntax-zh)。[查看兼容性测试记录](docs/zotero-11-validation.md)
+**Quick Switcher 1.0.1** 支持 **Zotero 10.0.7 及后续 10.x 版本、Zotero 11.x**。原生字段检索、跨窗口操作和工作空间需要 Zotero 11。Zotero 10 可继续使用 `@`、`#`、`:` 等[引导符](#syntax-zh)。[查看兼容性测试记录](docs/zotero-11-validation.md)
 
-1. 下载 [zotero-quickswitcher-1.0.0.xpi][xpi]。如浏览器提示安装扩展，右键点击链接，选择「链接另存为」。
+1. 下载 [zotero-quickswitcher-1.0.1.xpi][xpi]。如浏览器提示安装扩展，右键点击链接，选择「链接另存为」。
 2. 在 Zotero 打开「工具 → 插件」，点击齿轮，选择「从文件安装插件」，选中下载的 `.xpi`。
 3. 按 `Alt+O` 打开检索。在 Zotero 设置的 **Zotero Quick Switcher** 中可以修改快捷键、检索范围和外观。
 
@@ -50,6 +50,8 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 光标在输入框、当前停在首条结果时，按 `↑` 调出上一条查询，再用 `↑`、`↓` 翻看历史。向下翻到头会回到这次的输入。本机保留最近 30 条文献查询，回调时一并恢复字段条件和已选范围。
 
 普通检索默认以灰色提示最近 3 秒内复制的纯文本。按空格采用这段文字，按 `Enter` 采用并执行；直接输入会丢弃建议。可在「检索 → 使用最近复制的文字」关闭建议，或把有效时长改为 1 至 60 秒。高级搜索和独立切换模式不读取剪贴板，未确认的建议不写入查询历史。
+
+在 Zotero 11 还可以输入 [`by:Olson year:2025`](#fields-zh) 按作者和年份查文献，或用 [`color:blue`](#hits-zh) 直接查看蓝色批注。按 [`Alt+Shift+;`](#windows-zh) 可将打开的窗口和阅读进度保存为工作空间。
 
 #### 默认入口
 
@@ -95,7 +97,12 @@ Zotero Quick Switcher 是 Zotero 的键盘启动器。在同一个面板里，�
 | 文献检索 | 打开阅读附件 | 在新窗口打开 PDF | 进入文献的第一个所属目录并选中文献 | 打开 DOI，没有 DOI 时打开 URL |
 | 标签页切换 | 切到该页 | 在新窗口打开 PDF | 未分配 | 打开 DOI，没有 DOI 时打开 URL |
 | 大纲切换 | 跳到该节 | 在分屏中跳到该节 | 未分配 | 未分配 |
-| 目录切换 | 进入目录 | 进入上级目录 | 未分配 | 未分配 |
+| 目录切换（Zotero 11） | 进入目录 | 在新窗口打开 | 在新标签页打开 | 未分配 |
+| 目录切换（Zotero 10） | 进入目录 | 进入上级目录 | 未分配 | 未分配 |
+
+在 Zotero 11 的目录切换器（`Alt+/`）里，可以同时勾选多个目录或保存搜索。`Shift+Enter` 把它们放进同一个新窗口，`Ctrl/Cmd+Enter` 在当前窗口打开。两种方式都是每个目录一个标签页，先显示第一个。
+
+升级时保留自定义的目录键位。如果想让 `Shift+Enter` 继续进入上级目录，可在「切换 → 目录 → 回车动作」中选择「上级目录」。
 
 在 Zotero 11，已经打开的 PDF 也可以用 `Shift+Enter` 在新窗口打开副本，原窗口保留阅读位置。选中文库、目录、保存搜索或笔记标签页时，面板只显示切换动作。
 
@@ -279,7 +286,7 @@ Zotero Quick Switcher is a keyboard launcher for Zotero. Use one panel to find a
 
 [Installation and updates](#install-en) · [Quick start](#start-en) · [Search syntax](#syntax-en) · [Windows and workspaces](#windows-en) · [Settings and sync](#sync-en) · [Development](#dev-en)
 
-**New in 1.0.0** — In Zotero 11, press `Alt+O` and try [`by:Olson year:2025`](#fields-en) to find papers by author and year, or [`color:blue`](#hits-en) to see matching blue annotations. Press [`Alt+Shift+;`](#windows-en) to save your open windows and reading positions as a workspace.
+**Collection shortcuts in 1.0.1** — In Zotero 11, press `Alt+/` and select a collection. Press `Shift+Enter` to open it in a new window or `Ctrl/Cmd+Enter` to open it in a new tab in the current window. Your original tab keeps its search and results.
 
 ![A search for canopy in 2025 returns three papers. The first two are selected. The third belongs to both Canopy mapping and Journal club.](docs/demo/search-en.png)
 
@@ -302,9 +309,9 @@ The screenshot shows `canopy year:2025` in Zotero 11. The results show papers by
 
 ### Installation and updates
 
-**Quick Switcher 1.0.0** supports **Zotero 10.0.7 and later 10.x releases, and Zotero 11.x**. Native field syntax, cross-window controls and workspaces require Zotero 11. In Zotero 10, use [prefixes](#syntax-en) such as `@`, `#` and `:`. [See the compatibility tests](docs/zotero-11-validation.md).
+**Quick Switcher 1.0.1** supports **Zotero 10.0.7 and later 10.x releases, and Zotero 11.x**. Native field syntax, cross-window controls and workspaces require Zotero 11. In Zotero 10, use [prefixes](#syntax-en) such as `@`, `#` and `:`. [See the compatibility tests](docs/zotero-11-validation.md).
 
-1. Download [zotero-quickswitcher-1.0.0.xpi][xpi]. If your browser offers to install the extension, right-click the link and choose **Save Link As**.
+1. Download [zotero-quickswitcher-1.0.1.xpi][xpi]. If your browser offers to install the extension, right-click the link and choose **Save Link As**.
 2. In Zotero, open **Tools → Plugins**, click the gear, choose **Install Plugin From File**, and select the `.xpi`.
 3. Press `Alt+O` to open search. To change the shortcuts, search scope or appearance, open **Zotero Quick Switcher** in Zotero’s settings.
 
@@ -319,6 +326,8 @@ Press `Alt+O`. Leave the search box empty to see recent reading. To find papers 
 With the cursor in the search box and the first result selected, press `↑` to recall the previous query. Use `↑` and `↓` to browse; going past the newest query brings back your draft. The last 30 item searches stay on this device, including field filters and any selected scope.
 
 If you copied plain text in the last three seconds, regular search shows it in gray. Press Space to keep the text, `Enter` to accept and act on it, or start typing to discard it. Under **Search → Use recently copied text**, you can turn suggestions off or set the time limit to between 1 and 60 seconds. Advanced search and the dedicated switchers don’t read the clipboard. Unaccepted suggestions stay out of your query history.
+
+In Zotero 11, try [`by:Olson year:2025`](#fields-en) to search by author and year, or [`color:blue`](#hits-en) to see blue annotations. Press [`Alt+Shift+;`](#windows-en) to save your windows and reading positions as a workspace.
 
 #### Default shortcuts
 
@@ -364,7 +373,12 @@ Both the switcher and Zotero’s outline sidebar leave the active heading alone 
 | Item search | Open the reader attachment | Open the PDF in a new window | Select the item in the first collection it belongs to | Open the DOI, or the URL if there’s no DOI |
 | Tab switcher | Switch to the tab | Open the PDF in a new window | Unassigned | Open the DOI, or the URL if there’s no DOI |
 | PDF outline | Jump to the heading | Open the heading in a split pane | Unassigned | Unassigned |
-| Collection switcher | Open the collection | Open its parent | Unassigned | Unassigned |
+| Collection switcher (Zotero 11) | Open the collection | Open in New Window | Open in New Tab | Unassigned |
+| Collection switcher (Zotero 10) | Open the collection | Open its parent | Unassigned | Unassigned |
+
+In Zotero 11, select several collections or saved searches in the collection switcher (`Alt+/`). `Shift+Enter` opens them together in one new window. `Ctrl/Cmd+Enter` keeps them in the current window. Both shortcuts open one tab per selection and show the first tab.
+
+Upgrading preserves custom collection shortcuts. To keep using `Shift+Enter` for the parent, choose **Parent collection** under **Switchers → Collection → Enter actions**.
 
 In Zotero 11, `Shift+Enter` can open a second copy of an open PDF in a new window while preserving your place in the original. Library, collection, saved-search and note tabs offer only the switch action.
 
@@ -540,7 +554,7 @@ The global shortcut is available only on Windows and macOS and may conflict with
 
 Licensed under [AGPL-3.0-or-later][license]. The XPI includes the full license, along with [Zotero’s copyright and trademark notices and the MIT license for `pinyin-pro`][third-party].
 
-[xpi]: https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v1.0.0/zotero-quickswitcher-1.0.0.xpi
+[xpi]: https://github.com/pasiooooo/zotero-quickSwitcher/releases/download/v1.0.1/zotero-quickswitcher-1.0.1.xpi
 [releases]: https://github.com/pasiooooo/zotero-quickSwitcher/releases/latest
 [updates]: https://raw.githubusercontent.com/pasiooooo/zotero-quickSwitcher/main/updates.json
 [issues]: https://github.com/pasiooooo/zotero-quickSwitcher/issues

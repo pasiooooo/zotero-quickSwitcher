@@ -65,11 +65,24 @@ async function run() {
       check(app.data.version === (QA.previous || QA.version), "installed plugin version");
       if (QA.previous) {
         await stage("upgrade");
+        const oldDefaults = QA.previous === "1.0.0" && !manager;
+        if (oldDefaults) {
+          const actions = app.prefs.get("actions");
+          actions.items.alt = "citation";
+          app.prefs.set("actions", actions);
+        }
         const install = await AddonManager.getInstallForFile(Zotero.File.pathToFile(QA.upgrade));
         check(install.addon.id === QA.id, "same addon for upgrade");
         await install.install();
         app = await runtime(QA.version);
         check((await AddonManager.getAddonByID(QA.id)).isActive, "upgrade without restart");
+        if (oldDefaults) {
+          const actions = app.prefs.get("actions");
+          check(actions.items.alt === "citation" && actions.directories.shift === "newWindow" && actions.directories.ctrl === "newTab",
+            "upgrade changes stored collection defaults and preserves a custom item action");
+          actions.items.alt = "web";
+          app.prefs.set("actions", actions);
+        }
       }
     }
     if (manager) {
@@ -713,6 +726,43 @@ async function run() {
       await verify(first, B, [beta], "discard stale query");
       check(!native.active && !box(first).value, "no stale filter");
       const launcher = app.launcherFor(win);
+      await stage("collection switcher keyboard");
+      const directoryKey = async (objects, modifiers, name) => {
+        win.focus();
+        launcher.showSwitch("directories");
+        const index = obj => launcher.rows.findIndex(row => row.key === obj.key && row.libraryID === obj.libraryID);
+        await until(() => launcher.ready && objects.every(obj => index(obj) >= 0), name + " rows");
+        if (objects.length > 1) for (const obj of objects) launcher.toggleSelection(index(obj));
+        else launcher.select(index(objects[0]));
+        launcher.input.focus();
+        await delay(60);
+        if (name === "collection Enter") {
+          await until(() => launcher.preview.textContent.includes("Gamma nested"), "selected nested collection preview");
+          check(launcher.hint.textContent.includes("Ctrl+Enter") === QA.modern && launcher.hint.textContent.includes("Shift+Enter"),
+            "collection hint reflects client capabilities");
+          await new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+          await captureLauncher(launcher, "directory-targets");
+        }
+        let pressed;
+        const onKey = e => { if (e.key === "Enter") pressed = e; };
+        launcher.input.addEventListener("keydown", onKey);
+        input.sendSingleKey({ key: "Enter", code: "Enter", location: 0, printable: false, ...modifiers }, win);
+        launcher.input.removeEventListener("keydown", onKey);
+        check(pressed?.isTrusted && pressed.defaultPrevented && pressed.ctrlKey === !!modifiers.ctrlKey &&
+          pressed.shiftKey === !!modifiers.shiftKey, "Gecko " + name);
+        if (!QA.modern && modifiers.ctrlKey) {
+          check(launcher.isOpen && !launcher.actionRunning, "Zotero 10 Ctrl+Enter stays unassigned");
+          launcher.hide();
+        } else await until(() => !launcher.isOpen, name + " finished", 18000);
+      };
+      await directoryKey([c], {}, "collection Enter");
+      await verify(first, C, [gamma], "Enter opens in place");
+      if (!QA.modern) {
+        await directoryKey([a], { ctrlKey: true }, "collection Ctrl+Enter");
+        await verify(first, C, [gamma], "unassigned key leaves tree unchanged");
+        await directoryKey([c], { shiftKey: true }, "collection Shift+Enter");
+        await verify(first, B, [beta], "Zotero 10 keeps parent collection");
+      }
       await stage("launcher");
       launcher.show("items");
       launcher.input.value = "Alpha";
@@ -760,8 +810,57 @@ async function run() {
           await until(() => !launcher.applyingResults, "finish dispatch", 18000);
           check(!launcher.isOpen, "finish target " + JSON.stringify(options) + " " + launcher.status.textContent);
         };
+        // Finish the tree mutations for the stale selection before setting
+        // the source filter that the new shortcuts must preserve.
+        const removedCollection = await collection("Removed collection");
+        const staleDirectory = (await app.directoryRows(win)).find(r => r.collectionID === removedCollection.id);
+        await removedCollection.eraseTx();
+        await verify(first, A, [alpha, delta], "source before opening collections");
         await search(first, "Delta");
+        await verify(first, A, [delta], "source filtered before opening collections");
         const initialID = tabs.selectedID;
+        await stage("collection switcher destinations");
+        for (const newWindow of [false, true]) for (const multiple of [false, true]) {
+          const name = (multiple ? "multiple " : "") + "collection " + (newWindow ? "Shift" : "Ctrl") + "+Enter";
+          const before = new Set(app.mainWindows()), existing = new Set(tabs._tabs.map(t => t.id));
+          const objects = multiple ? [c, saved] : [newWindow ? saved : c];
+          await directoryKey(objects, newWindow ? { shiftKey: true } : { ctrlKey: true }, name);
+          const added = app.mainWindows().filter(w => !before.has(w));
+          check(added.length === Number(newWindow), name + " window count");
+          const owner = newWindow ? added[0] : win, dest = owner.Zotero_Tabs;
+          const ids = dest._tabs.map(t => t.id).filter(id => newWindow || !existing.has(id));
+          check(ids.length === objects.length && dest.selectedID === ids[0], name + " first tab active");
+          for (const [i, obj] of objects.entries()) {
+            dest.select(ids[i]);
+            const view = await owner.ZoteroPane.waitForLibraryView(ids[i]);
+            await verify(view, obj === c ? C : S, obj === c ? [gamma] : [beta], name + " " + obj.name);
+          }
+          if (newWindow) {
+            check(tabs.selectedID === initialID && tabs._tabs.length === existing.size, name + " source tab retained");
+            owner.close();
+            await until(() => !app.windows.has(owner), name + " closed");
+            win.focus();
+          } else {
+            tabs.select(initialID);
+            tabs.close(ids);
+          }
+          await verify(first, A, [delta], name + " source selection and results");
+          check(box(first).value === "Delta", name + " source query");
+        }
+        const feedRow = (await app.directoryRows(win)).find(r => r.kind === "feed" && r.libraryID === feed.libraryID);
+        await directoryKey([feedRow], { ctrlKey: true }, "RSS Ctrl+Enter");
+        const feedTab = tabs.selectedID;
+        await verify(await pane.waitForLibraryView(feedTab), F, [article], "RSS tab shows only its feed");
+        tabs.select(initialID);
+        tabs.close(feedTab);
+        await verify(first, A, [delta], "source after RSS tab");
+        const beforeStale = tabs._tabs.length;
+        let rejected = false;
+        try { await app.openDirectories(win, [feedRow, staleDirectory], "tab", () => true); }
+        catch { rejected = true; }
+        check(rejected && tabs._tabs.length === beforeStale && tabs.selectedID === initialID,
+          "deleted collection prevents a partial batch or an empty tab");
+        await verify(first, A, [delta], "source after stale selection");
         await readyLauncher(">by:Soto #(target)");
         await dispatchAll({ ctrlKey: true });
         const destID = tabs.selectedID, destTab = pane.getLibraryView(destID);

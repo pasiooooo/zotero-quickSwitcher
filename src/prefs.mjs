@@ -7,7 +7,7 @@ import { DEFAULT_PREFIXES, PRE_TAG_PREFIXES, PRIOR_PREFIXES, LEGACY_PREFIXES, av
 import { t, localize } from "./i18n.mjs";
 
 // What each Enter chord runs per mode; "" leaves the chord unassigned.
-export const ACTIONS = Object.freeze({ items: ["read", "locate", "window", "web", "pdf", "citation", "bibliography"], tabs: ["switch", "window", "web", "pdf", "citation", "bibliography"], outline: ["jump", "split"], directories: ["open", "parent"] });
+export const ACTIONS = Object.freeze({ items: ["read", "locate", "window", "web", "pdf", "citation", "bibliography"], tabs: ["switch", "window", "web", "pdf", "citation", "bibliography"], outline: ["jump", "split"], directories: ["open", "newWindow", "newTab", "parent"] });
 export const ACTION_KEYS = Object.freeze(["enter", "shift", "ctrl", "alt"]);
 export const QUERY_HISTORY_LIMIT = 30;
 
@@ -24,7 +24,7 @@ export const DEFAULTS = Object.freeze({
     items: { enter: "read", shift: "window", ctrl: "locate", alt: "web" },
     tabs: { enter: "switch", shift: "window", ctrl: "", alt: "web" },
     outline: { enter: "jump", shift: "split", ctrl: "", alt: "" },
-    directories: { enter: "open", shift: "parent", ctrl: "", alt: "" },
+    directories: { enter: "open", shift: "newWindow", ctrl: "newTab", alt: "" },
   },
   limit: 20, locationsVisible: 2, restoreQuery: false, preview: false,
   clipboardSearch: true, clipboardSeconds: 3,
@@ -46,6 +46,18 @@ export const CONFIG_GROUPS = Object.freeze({ prefixes: prefixNames, shortcuts: s
   ...Object.fromEntries(Object.keys(DEFAULTS).filter(name => !privateSettings.has(name) && !name.startsWith("dav") && !name.startsWith("sync")
     && name !== "locationsVisible" && !deviceSettings.has(name) && !prefixNames.includes(name) && !shortcutNames.includes(name)).map(name => [name, [name]])) });
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+
+const oldDirectoryDefaults = { enter: "open", shift: "parent", ctrl: "", alt: "" };
+export function upgradeDirectoryActions(actions) {
+  return ACTION_KEYS.every(key => actions[key] === oldDirectoryDefaults[key]) ? { ...DEFAULTS.actions.directories } : actions;
+}
+// Zotero 10 has a single library view. Keep the portable settings intact.
+export function legacyDirectoryActions(actions) {
+  return Object.fromEntries(ACTION_KEYS.map(key => {
+    const action = actions[key];
+    return [key, action === "newTab" || action === "newWindow" ? oldDirectoryDefaults[key] : action];
+  }));
+}
 
 export function shortcutPrefix(value) {
   const chord = parseShortcut(value === "native" ? "Alt+;" : value, !!globalThis.Zotero?.isMac);
@@ -230,8 +242,16 @@ export class Prefs {
   migrateInputSettings() {
     const read = name => { try { return Zotero.Prefs.get(`quickswitcher.${name}`); } catch { return undefined; } };
     const version = read("inputSchemaVersion");
-    if (version >= 6) return false;
+    if (version >= 7) return false;
     try {
+      // Actions for all modes are stored together. A custom PDF action can
+      // leave a persisted copy of the old, untouched collection defaults.
+      const actions = this.get("actions"), directories = upgradeDirectoryActions(actions.directories);
+      const changes = directories === actions.directories ? [] : [["actions", { ...actions, directories }]];
+      changes.push(["inputSchemaVersion", 7]);
+      if (version === 6) {
+        this.apply(changes); this.errors.delete("inputMigration"); return { directories };
+      }
       const hasOutline = read("outlinePrefix") != null;
       const fresh = !Object.keys(DEFAULT_PREFIXES).some(type => read(type + "Prefix") != null) && version == null;
       const before = Object.fromEntries(Object.entries(fresh ? DEFAULT_PREFIXES : version === 5 ? PRE_TAG_PREFIXES : hasOutline ? PRIOR_PREFIXES : LEGACY_PREFIXES).map(([type, marker]) => [type, read(`${type}Prefix`) ?? marker]));
@@ -240,7 +260,7 @@ export class Prefs {
       const shortcuts = migrateInputGroup("shortcuts", Object.fromEntries(shortcutFields.map(name => [name, read(name) ?? DEFAULTS[name]])));
       prefixes = linkModePrefixes(prefixes, shortcuts, true, !Object.hasOwn(before, "tag"));
       const after = Object.fromEntries(Object.entries(prefixes).map(([name, marker]) => [name.slice(0, -6), marker]));
-      const entries = [...Object.entries(prefixes), ...Object.entries(shortcuts), ["width", this.get("width")], ["height", this.get("height")], ["inputSchemaVersion", 6]];
+      const entries = [...Object.entries(prefixes), ...Object.entries(shortcuts), ["width", this.get("width")], ["height", this.get("height")], ...changes];
       const query = read("lastQuery");
       if (typeof query === "string" && query) entries.push(["lastQuery", migrateLauncherPrefixes(query, before, after)]);
       this.apply(entries); this.errors.delete("inputMigration"); return { prefixes, shortcuts };
@@ -355,7 +375,7 @@ const descriptions = {
   citationStyle: "默认 CSL", citationFont: "引用字体", citationFontSize: "引用字号（pt）", citationLocale: "引用语言",
   syncEnabled: "启用 WebDAV 自动同步", syncSettings: "同步插件配置", syncInterval: "后台检查间隔（秒）", davURL: "WebDAV 地址", davUsername: "用户名",
 };
-export const ACTION_LABELS = Object.freeze({ read: "打开 PDF", locate: "打开所在目录", window: "新窗口打开 PDF", web: "打开 DOI 或 URL", switch: "切换到标签页", jump: "跳转", split: "分屏打开", open: "进入目录", parent: "上级目录", pdf: "复制 PDF 文件", citation: "复制引文", bibliography: "复制参考文献" });
+export const ACTION_LABELS = Object.freeze({ read: "打开 PDF", locate: "打开所在目录", window: "新窗口打开 PDF", web: "打开 DOI 或 URL", switch: "切换到标签页", jump: "跳转", split: "分屏打开", open: "进入目录", newWindow: "在新窗口打开", newTab: "在新标签页打开", parent: "上级目录", pdf: "复制 PDF 文件", citation: "复制引文", bibliography: "复制参考文献" });
 
 export function renderPreferences(win, app) {
   const doc = win.document;
@@ -501,6 +521,8 @@ export function renderPreferences(win, app) {
   };
   field(header, "language");
   const actionFields = (parent, mode) => {
+    const legacy = mode === "directories" && !Zotero.getMainWindow?.()?.Zotero_Tabs?.addLibraryTab;
+    const choices = legacy ? ["open", "parent"] : ACTIONS[mode];
     const group = element(doc, "details", { class: "qs-pref-disclosure" }, [element(doc, "summary", { l10n: { text: "回车动作" } })]);
     parent.append(group);
     for (const key of ACTION_KEYS) {
@@ -508,11 +530,14 @@ export function renderPreferences(win, app) {
       const menu = doc.createXULElement("menulist"), popup = doc.createXULElement("menupopup");
       menu.setAttribute("native", "true"); menu.setAttribute("data-qs-action", `${mode}.${key}`); menu.setAttribute("aria-label", caption); menu.append(popup);
       // "none" stands for the stored empty string, which a XUL menulist cannot select reliably.
-      for (const action of ["", ...ACTIONS[mode]]) {
+      for (const action of ["", ...choices]) {
         const item = doc.createXULElement("menuitem"); item.setAttribute("value", action || "none");
         localize(item, { label: action ? ACTION_LABELS[action] : "无" }); popup.append(item);
       }
-      menu.qsRefresh = () => { menu.value = app.prefs.get("actions")[mode][key] || "none"; };
+      menu.qsRefresh = () => {
+        const actions = app.prefs.get("actions")[mode];
+        menu.value = (legacy ? legacyDirectoryActions(actions) : actions)[key] || "none";
+      };
       menu.addEventListener("command", () => {
         try {
           const actions = app.prefs.get("actions"); actions[mode][key] = menu.value === "none" ? "" : menu.value;

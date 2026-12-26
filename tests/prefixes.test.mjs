@@ -48,7 +48,7 @@ test("local migration updates query markers and keeps private history and device
   try {
     const prefs = new Prefs(), migrated = prefs.migrateInputSettings(); assert.ok(migrated);
     assert.equal(prefs.get("lastQuery"), '@(Roe) /(Core) '); assert.deepEqual(prefs.get("lastQueryBindings"), bindings);
-    assert.equal(prefs.get("inputSchemaVersion"), 6); assert.equal(prefs.get("tagPrefix"), "#"); assert.equal(prefs.migrateInputSettings(), false);
+    assert.equal(prefs.get("inputSchemaVersion"), 7); assert.equal(prefs.get("tagPrefix"), "#"); assert.equal(prefs.migrateInputSettings(), false);
     assert.equal(prefs.get("launcherShortcut"), "Alt+O"); assert.equal(prefs.get("tabsShortcut"), "Alt+;");
     assert.equal(prefs.exportConfig().settings.lastQuery, undefined);
   } finally { delete globalThis.Zotero; }

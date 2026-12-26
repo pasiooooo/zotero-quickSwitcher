@@ -76,6 +76,29 @@ test("new devices first inherit existing remote configuration without generating
   assert.ok(remote.calls.filter(call => call.method === "PUT").every(call => call.url.endsWith(A + ".json") || call.url.endsWith(B + ".json")));
 });
 
+test("directory actions round-trip through WebDAV and leave a readable 1.0.0 settings record", async () => {
+  const remote = server(), a = await client(A), b = await client(B);
+  const sa = syncFor(a, remote), sb = syncFor(b, remote);
+  const previous = { enter: "open", shift: "parent", ctrl: "", alt: "" };
+  await sa.sync();
+  const wire = JSON.parse(remote.files.get(configURL(A)));
+  assert.deepEqual(wire.records.actions.values.actions.directories, previous);
+  assert.deepEqual(wire.directoryActions, DEFAULTS.actions.directories);
+  assert.deepEqual(parseConfig(JSON.stringify(wire)).records, a.config.records);
+  assert.throws(() => parseConfig(JSON.stringify({ ...wire, directoryActions: { ...previous, ctrl: "read" } })), /回车动作无效/);
+  delete wire.directoryActions;
+  assert.deepEqual(parseConfig(JSON.stringify(wire)).records.actions.values.actions.directories, DEFAULTS.actions.directories);
+  wire.records.actions.values.actions.directories.alt = "parent";
+  assert.deepEqual(parseConfig(JSON.stringify(wire)).records.actions.values.actions.directories, { ...previous, alt: "parent" });
+  for (const directories of [{ ...previous, ctrl: "newWindow", shift: "newTab" }, previous]) {
+    a.prefs.set("actions", { ...DEFAULTS.actions, directories });
+    await sa.sync(); await sb.sync();
+    assert.deepEqual(b.prefs.get("actions").directories, directories);
+    assert.deepEqual(a.config.records.actions, b.config.records.actions);
+    assert.deepEqual(parseConfig(b.saved()).records.actions, b.config.records.actions);
+  }
+});
+
 test("WebDAV syncs font and size separately without adding fields to the legacy font records", async () => {
   const remote = server(), a = await client(A), b = await client(B), sa = syncFor(a, remote), sb = syncFor(b, remote);
   const font = "Times New Roman";
@@ -219,7 +242,7 @@ test("old eight-prefix and three-shortcut records migrate without changing their
   assert.equal(Object.keys(prefixes).length, 8); assert.equal(Object.keys(shortcuts).length, 3);
   const c = await client(A, { ...prefixes, ...shortcuts, lastQuery: "'rock ~Roe ", lastQueryBindings: JSON.stringify([["author:Roe", { kind: "author", key: "roe" }]]) }, JSON.stringify(state));
   assert.equal(c.config.error, undefined); assert.equal(c.prefs.get("lastQuery"), ">rock ~Roe ");
-  assert.equal(c.prefs.get("inputSchemaVersion"), 6); assert.equal(c.config.clock, 7);
+  assert.equal(c.prefs.get("inputSchemaVersion"), 7); assert.equal(c.config.clock, 7);
   await c.config.reconcile(); assert.equal(c.config.clock, 7); assert.deepEqual(c.config.records.prefixes, migrated.records.prefixes);
   assert.equal(c.config.pending.size, 0);
 });

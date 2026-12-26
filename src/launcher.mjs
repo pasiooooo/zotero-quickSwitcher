@@ -18,7 +18,7 @@ import { t, localize } from "./i18n.mjs";
 import { queryEvidenceSpec } from "./search.mjs";
 import { expandChildHits } from "./child-hits.mjs";
 import { WorkspacePage } from "./workspace-page.mjs";
-import { QUERY_HISTORY_LIMIT } from "./prefs.mjs";
+import { ACTION_LABELS, DEFAULTS, legacyDirectoryActions, QUERY_HISTORY_LIMIT } from "./prefs.mjs";
 
 const sameRef = (row, ref) => row.kind === ref.kind && row.libraryID === ref.libraryID && (row.kind === "library" || row.key === ref.key);
 const selectionKey = row => row.reader || row.handle || (row.kind === "outline" ? `outline:${row.attachmentID}:${row.outlineKey}` : row.tabID ? `tab:${row.tabID}` : row.itemID ? `item:${row.itemID}` : `${row.kind}:${row.libraryID}:${row.key}`);
@@ -40,8 +40,9 @@ function directoryTreeOrder(rows) {
   const visit = branches => { for (const branch of branches.values()) { ordered.push(...branch.entries); visit(branch.children); } };
   visit(buildLocationTree(rows)); return ordered;
 }
-const enterActions = { read: {}, switch: {}, jump: {}, open: {}, locate: { locate: true }, window: { shifted: true }, split: { shifted: true }, parent: { shifted: true }, web: { web: true }, pdf: { copy: "pdf" }, citation: { copy: "citation" }, bibliography: { copy: "bibliography" } };
-const enterNames = { read: "PDF", locate: "目录", window: "新窗口", web: "DOI/URL", switch: "切换到标签页", jump: "跳转", split: "分屏", open: "进入目录", parent: "上级目录", pdf: "复制 PDF", citation: "引文", bibliography: "参考文献" };
+const enterActions = { read: {}, switch: {}, jump: {}, open: {}, locate: { locate: true }, window: { shifted: true }, split: { shifted: true }, parent: { shifted: true },
+  newWindow: { directoryTarget: "window" }, newTab: { directoryTarget: "tab" }, web: { web: true }, pdf: { copy: "pdf" }, citation: { copy: "citation" }, bibliography: { copy: "bibliography" } };
+const enterNames = { ...ACTION_LABELS, read: "PDF", locate: "目录", window: "新窗口", web: "DOI/URL", split: "分屏", pdf: "复制 PDF", citation: "引文", bibliography: "参考文献" };
 const filterTypes = { directory: { name: "目录", icon: "folder" }, author: { name: "作者", icon: "author" }, tag: { name: "标签", icon: "tag" }, year: { name: "年份", icon: "year" }, venue: { name: "出版来源", icon: "venue" }, type: { name: "条目类型", icon: "types" }, outline: { name: "大纲", icon: "outline" }, tabs: { name: "标签页", icon: "tabs" } };
 const matchesQueryTree = (node, text, filters = []) => node.op === "NOT" ? !matchesQueryTree(node.children[0], text, filters)
   : node.op === "AND" ? node.children.every(child => matchesQueryTree(child, text, filters))
@@ -667,12 +668,14 @@ export class Launcher {
       ...(query.kind !== "outline" && this.inputMode === "items" && !query.current && this.input.value.startsWith(this.prefixes().fulltext) ? ALL_FIELDS : {}) });
   }
   enterActions() {
-    const mode = this.switchMode || (this.mode === "items" ? "items" : ""), actions = mode !== "commands" && this.app.prefs.get("actions")?.[mode];
+    const mode = this.switchMode || (this.mode === "items" ? "items" : "");
+    const actions = mode !== "commands" && (this.app.prefs.get("actions")?.[mode] || DEFAULTS.actions[mode]);
+    if (mode === "directories" && !this.app.mainWindowFor?.(this.win)?.Zotero_Tabs?.addLibraryTab) return legacyDirectoryActions(actions);
     if (mode === "tabs" && ["library", "collection", "search", "note"].includes(this.rows?.[this.selected]?.tabKind)) {
       const switches = Object.entries(actions || {}).filter(([, value]) => value === "switch");
       return switches.length ? Object.fromEntries(switches) : { enter: "switch" };
     }
-    return actions || ({ items: { enter: "read", ctrl: "locate", shift: "window", alt: "web" }, tabs: { enter: "switch", shift: "window", alt: "web" }, outline: { enter: "jump", shift: "split" }, directories: { enter: "open", shift: "parent" } })[mode];
+    return actions;
   }
   setMode(mode) {
     if (mode !== "items" && mode !== "outline") this.input.value = this.query().text;
@@ -2000,7 +2003,7 @@ export class Launcher {
     }
     if (preview && !this.preview.hidden) this.updatePreview(this.revision).catch(error => { if (this.isOpen) this.message(error?.message || "预览暂不可用", true); });
   }
-  async activate({ locate = false, shifted = false, web = false, copy, location, directory, row, batch = false } = {}) {
+  async activate({ locate = false, shifted = false, web = false, copy, location, directory, directoryTarget, row, batch = false } = {}) {
     row ||= this.picked?.size === 1 ? this.picked.values().next().value : this.rows[this.selected];
     if (!this.ready || this.composing || !row || row.contextOnly) return;
     if (this.collectionPicker) {
@@ -2008,7 +2011,9 @@ export class Launcher {
       return this.finishCollectionPicker({ collectionID: row.collectionID });
     }
     if (copy) return this.copySelection(copy);
-    if (!batch && !location && !directory && this.canSelectMany() && this.picked?.size > 1) return this.activateBatch({ locate, shifted, web });
+    if (!batch && this.actionRunning) return;
+    // Open all selected directories together so Shift+Enter creates one window.
+    if (!directoryTarget && !batch && !location && !directory && this.canSelectMany() && this.picked?.size > 1) return this.activateBatch({ locate, shifted, web });
     const current = this.actionCurrent({ navigate: true });
     try {
       let success;
@@ -2035,6 +2040,10 @@ export class Launcher {
         if (!row.location) return;
         if (this.outlineContext.type !== "pdf" || row.attachmentID !== this.outlineContext.attachmentID) throw new Error(t("当前 PDF 已改变，请重新打开大纲切换"));
         success = await this.app.outline.open(row, { split: shifted, reader: this.outlineContext.reader });
+      } else if (this.switchMode === "directories" && directoryTarget) {
+        this.actionRunning = true; this.allowOutsideFocus = true;
+        try { success = await this.app.openDirectories(this.win, this.chosenRows(), directoryTarget, current); }
+        finally { this.actionRunning = false; this.allowOutsideFocus = false; }
       } else if (this.switchMode === "directories") success = await this.app.selectDirectory(shifted ? await this.app.parentDirectory({ ...row, win: this.win }) : { ...row, win: this.win }, current);
       else if (directory) success = await this.app.selectDirectory({ ...directory, itemID: row.itemID, win: row.win || this.win }, current);
       else if (location) success = await this.app.openItem(row, { locate: true, location, current, owner: this.win });

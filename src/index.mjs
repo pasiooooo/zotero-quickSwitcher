@@ -194,15 +194,16 @@ class Application {
     return choices;
   }
   async resultsTarget(owner, target, spec, current) {
-    let main = target.win || this.mainWindowFor(owner);
     const row = spec.scope.type === "collection" ? "C" + Zotero.Collections.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.collectionKey)
       : spec.scope.type === "search" ? "S" + Zotero.Searches.getIDFromLibraryAndKey(spec.scope.libraryID, spec.scope.searchKey)
       : "L" + (spec.scope.libraryID || Zotero.Libraries.userLibraryID);
-    const state = { collections: [row], focusedCollection: row };
+    return this.libraryTarget(owner, target, [{ state: { collections: [row], focusedCollection: row } }], current);
+  }
+  async libraryTarget(owner, target, [first, ...others], current) {
     if (!current()) return;
-    let tabID;
+    let main = target.win || this.mainWindowFor(owner), tabID;
     if (target.type === "window") {
-      main = Zotero.openMainWindow({ libraryTabState: state });
+      main = Zotero.openMainWindow({ libraryTabState: first.state, otherLibraryTabs: others });
       const deadline = Date.now() + 15000;
       while (current() && !main.closed && !this.stopped && Date.now() < deadline && !main.Zotero_Tabs?.selectedIsLibrary) {
         await Zotero.Promise.delay(25);
@@ -217,7 +218,8 @@ class Application {
       main.Zotero_Tabs.select(tabID);
     } else {
       if (!main || main.closed || !main.Zotero_Tabs?.addLibraryTab) throw new Error(t("主窗口已关闭，请重试"));
-      tabID = main.Zotero_Tabs.addLibraryTab({ state });
+      tabID = main.Zotero_Tabs.addLibraryTab(first);
+      for (const tab of others) main.Zotero_Tabs.addLibraryTab({ ...tab, select: false });
     }
     const valid = () => current() && !this.stopped && !main.closed && main.Zotero_Tabs.selectedID === tabID;
     if (!valid()) return;
@@ -619,6 +621,28 @@ class Application {
     }
     return this.search.search(this.makeSpec(null, { text: "", scope }), { limit });
   }
+  async openDirectories(owner, rows, type, current) {
+    if (!rows.length || !current()) return false;
+    // Build the same state as Zotero's collection menu, without expanding
+    // collapsed branches or changing the selection in the source view.
+    const tabs = rows.map(row => {
+      const id = this.directoryID(row);
+      const source = { C: Zotero.Collections, S: Zotero.Searches, L: Zotero.Libraries }[id[0]];
+      const object = source?.get(Number(id.slice(1)));
+      if (source && (!object || object.deleted || (id[0] !== "L" && (object.libraryID !== row.libraryID || object.key !== row.key)))) {
+        throw new Error(t(id[0] === "C" ? "文件夹已删除或尚未同步" : id[0] === "S" ? "保存搜索暂不可用" : "文库暂不可用"));
+      }
+      const icon = row.kind === "feeds" ? "feed-library" : object?.libraryType === "group" ? "library-group" : row.kind;
+      return { title: object?.name || row.title, icon, state: { collections: [id], focusedCollection: id } };
+    });
+    const target = await this.libraryTarget(owner, { type }, tabs, current);
+    if (!target?.valid()) return false;
+    const { main, native, valid } = target, tree = native.pane.collectionsView;
+    // Some views (notably collapsed RSS) can fall back to their library root.
+    if (tree.selectedTreeRow?.id !== tabs[0].state.focusedCollection) return this.selectDirectory({ ...rows[0], win: main }, valid);
+    main.focus(); tree.focus();
+    return true;
+  }
   async selectDirectory(row, current = () => true) {
     current = this.guardLibrary(row.win, current);
     if (!current()) return false;
@@ -628,9 +652,7 @@ class Application {
     current = this.guardLibrary(win, current);
     win.Zotero_Tabs.select(pane.tabID || "zotero-pane");
     const tree = pane.collectionsView;
-    const collectionID = row.kind === "collection" && (row.collectionID || Zotero.Collections.getIDFromLibraryAndKey(row.libraryID, row.key));
-    if (row.kind === "collection" && !collectionID) throw new Error(t("文件夹已删除或尚未同步"));
-    const id = row.kind === "collection" ? `C${collectionID}` : row.kind === "search" ? `S${row.searchID || Zotero.Searches.getIDFromLibraryAndKey(row.libraryID, row.key)}` : row.kind === "feeds" ? "F1" : `L${row.libraryID}`;
+    const id = this.directoryID(row);
     if (["feed", "feeds"].includes(row.kind)) {
       const index = tree.getRowIndexByID("F1");
       if (index !== false && !tree.isContainerOpen(index)) await tree.toggleOpenState(index);
@@ -644,6 +666,19 @@ class Application {
       if (row.itemID) await this.revealLocations(win, row.itemID, current);
     }
     return current() && success;
+  }
+  directoryID(row) {
+    if (row.kind === "collection") {
+      const id = row.collectionID || Zotero.Collections.getIDFromLibraryAndKey(row.libraryID, row.key);
+      if (!id) throw new Error(t("文件夹已删除或尚未同步"));
+      return `C${id}`;
+    }
+    if (row.kind === "search") {
+      const id = row.searchID || Zotero.Searches.getIDFromLibraryAndKey(row.libraryID, row.key);
+      if (!id) throw new Error(t("保存搜索暂不可用"));
+      return `S${id}`;
+    }
+    return row.kind === "feeds" ? "F1" : `L${row.libraryID}`;
   }
   guardLibrary(win, current) {
     const view = win?.ZoteroPane?.libraryView;
